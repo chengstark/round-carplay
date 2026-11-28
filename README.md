@@ -24,6 +24,25 @@ speed OCR and the new maintenance flows still need target validation.
 
 ## Wi-Fi and updates
 
+Settings → **Big map default mode** switches between the full map dashboard
+(on, the default) and normal CarPlay (off). Normal CarPlay displays the complete
+main stream, including its native controls, inside the round screen with the
+existing CarPlay safe area. The background fills the circle. The choice is
+saved, the Settings launcher remains available, and switching keeps the phone
+connection and both video decoders running.
+
+Spread two fingers apart on the CarPlay display to expand the streamed map to
+fill the circle. Double tap the expanded map to return to normal CarPlay. There
+is no visible button, and this temporary view does not change the saved default.
+The gesture is enabled once the separate map feed has decoded a frame,
+including while Phone or Music is visible; it does not guess the foreground
+app. Pinching inward does not change display mode. These gestures do not zoom
+the map itself. Single-finger touches still operate CarPlay; a brief
+second-finger detection window
+prevents an initial touch from becoming an accidental CarPlay tap. Settings,
+clock and camera overlays disable the gesture. The touchscreen must report
+at least two simultaneous contacts.
+
 Settings → Wi-Fi provides a normal network chooser with saved passwords,
 reconnect, and fallback to the previous profile if joining fails. PlayPort
 refreshes its network/address settings after a switch.

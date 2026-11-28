@@ -120,6 +120,11 @@ test('standalone Pi backend: current UI/settings, authenticated PlayPort bridge,
   const rpc = (method, ...args) => new Promise(resolve => socket.emit('rpc', { method, args }, resolve))
   const settings = await rpc('settings.get')
   assert.equal(settings.ok, true)
+  assert.equal(settings.value.bigmapDefaultMode, true, 'existing installations retain the big-map dashboard by default')
+  const normalMode = await rpc('settings.save', { ...settings.value, bigmapDefaultMode: false })
+  assert.equal(normalMode.value.bigmapDefaultMode, false)
+  assert.equal(JSON.parse(readFileSync(path.join(temporary, 'data/config.json'))).bigmapDefaultMode, false)
+  assert.equal((await rpc('settings.get')).value.bigmapDefaultMode, false)
   assert.equal((await rpc('settings.save', { ...settings.value, backgroundColor: '#123456' })).ok, true)
   assert.equal(JSON.parse(readFileSync(path.join(temporary, 'data/config.json'))).backgroundColor, '#123456')
   for (const method of ['carplay.start', 'usb.forceReset', 'bluetooth.connect', 'runtime.switchTo']) {

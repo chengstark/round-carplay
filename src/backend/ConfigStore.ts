@@ -88,6 +88,7 @@ function normalizeConfig(value: Partial<ExtraConfig> & LegacyCameraConfig): Extr
     cameraHorizontalFlip: wifiCameraHorizontalFlip === true,
     cameraVerticalFlip: wifiCameraVerticalFlip === true,
     gpsSmoothing: 0.55,
+    bigmapDefaultMode: true,
     nightMode: true,
     ...current,
     bindings: { ...DEFAULT_BINDINGS, ...(current.bindings ?? {}) }
@@ -105,6 +106,7 @@ function normalizeConfig(value: Partial<ExtraConfig> & LegacyCameraConfig): Extr
   merged.cameraHorizontalFlip = merged.cameraHorizontalFlip === true
   merged.cameraVerticalFlip = merged.cameraVerticalFlip === true
   merged.gpsSmoothing = Math.min(0.9, Math.max(0, finiteNumber(merged.gpsSmoothing, 0.55)))
+  merged.bigmapDefaultMode = current.bigmapDefaultMode !== false
   // This runtime is a CarPlay display/controller only. Persist the direct
   // phone-to-car audio route even when migrating an older saved config.
   merged.audioTransferMode = true

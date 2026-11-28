@@ -92,3 +92,84 @@ test('app switching keeps the decoder warm and only fresh submitted frames confi
   assert.equal(initialDecoder.state, 'closed')
   player.close()
 })
+
+function recoveringPlayer(t) {
+  const saved = { VideoDecoder: global.VideoDecoder, EncodedVideoChunk: global.EncodedVideoChunk, window: global.window }
+  t.after(() => Object.assign(global, saved))
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const decoders = [], errors = []
+  let requests = 0, drawn = 0, ready = 0
+  global.window = { devicePixelRatio: 1 }
+  global.VideoDecoder = class {
+    state = 'unconfigured'; decodeQueueSize = 0; frames = []; resets = 0
+    constructor(callbacks) { this.callbacks = callbacks; decoders.push(this) }
+    configure(config) { this.config = config; this.state = 'configured' }
+    reset() { this.resets++; this.state = 'unconfigured' }
+    decode(chunk) { this.frames.push(chunk) }
+    close() { this.state = 'closed' }
+  }
+  global.EncodedVideoChunk = class { constructor(value) { Object.assign(this, value) } }
+  const canvas = { width: 480, height: 480, clientWidth: 480, clientHeight: 480,
+    getContext: () => ({ drawImage() { drawn++ } }) }
+  const player = new PlayPortVideo(canvas, () => ready++, error => errors.push(error), () => requests++)
+  const config = { codec: 1, width: 512, height: 512, codecData: new Uint8Array(), streamType: 111 }
+  const packet = keyframe => ({ keyframe, data: Uint8Array.from([0, 0, 0, 1, keyframe ? 0x65 : 0x41]) })
+  player.configure(config)
+  t.after(() => player.close())
+  return { player, config, packet, canvas, decoders, errors,
+    get requests() { return requests }, get drawn() { return drawn }, get ready() { return ready } }
+}
+
+test('a fatal decoder failure rebuilds only the player and resumes after an IDR', t => {
+  const f = recoveringPlayer(t)
+  const old = f.decoders[0]
+  old.state = 'closed'
+  old.callbacks.error(new Error('platform decoder failed'))
+  for (let i = 0; i < 500; i++) { f.player.configure(f.config); f.player.push(f.packet(false)) }
+  assert.equal(f.decoders.length, 1, 'duplicate headers cannot create a recovery storm')
+  assert.equal(f.requests, 0, 'do not request an IDR until the replacement decoder is ready')
+  assert.equal(f.canvas.width, 480, 'recovery must preserve the last rendered bitmap')
+  assert.equal(f.canvas.height, 480)
+  t.mock.timers.tick(250)
+  assert.equal(f.decoders.length, 2)
+  assert.equal(f.decoders[1].config.hardwareAcceleration, 'prefer-software')
+  assert.equal(f.requests, 1)
+  f.player.push(f.packet(false))
+  assert.equal(f.decoders[1].frames.length, 0)
+  f.player.push(f.packet(true))
+  const timestamp = f.decoders[1].frames.at(-1).timestamp
+  f.decoders[1].callbacks.output({ timestamp, displayWidth: 512, displayHeight: 512, close() {} })
+  assert.equal(f.drawn, 1)
+  assert.equal(f.ready, 1)
+  const stale = { timestamp: 0, closeCalls: 0, close() { this.closeCalls++ } }
+  old.callbacks.output(stale)
+  assert.equal(stale.closeCalls, 1)
+  assert.equal(f.drawn, 1, 'callbacks from a replaced decoder cannot paint over the live map')
+})
+
+test('synchronous decode errors reset references with bounded recovery instead of flooding requests', t => {
+  const f = recoveringPlayer(t)
+  f.decoders[0].decode = () => { throw new Error('key frame required') }
+  f.player.push(f.packet(true))
+  for (let i = 0; i < 200; i++) { f.player.configure(f.config); f.player.push(f.packet(true)) }
+  assert.equal(f.decoders.length, 1)
+  assert.equal(f.requests, 0)
+  t.mock.timers.tick(250)
+  assert.equal(f.decoders.length, 2)
+  assert.equal(f.requests, 1)
+  assert.equal(f.decoders[1].config.hardwareAcceleration, 'prefer-hardware',
+    'a missing reference alone is not evidence of a hardware-decoder failure')
+  f.player.push(f.packet(true))
+  assert.equal(f.decoders[1].frames.length, 1)
+})
+
+test('closing a failed player cancels retries and ignores late decoder callbacks', t => {
+  const f = recoveringPlayer(t)
+  const old = f.decoders[0]
+  old.callbacks.error(new Error('decoder reclaimed'))
+  f.player.close()
+  old.callbacks.error(new Error('late decoder error'))
+  t.mock.timers.tick(10000)
+  assert.equal(f.decoders.length, 1)
+  assert.equal(f.requests, 0)
+})

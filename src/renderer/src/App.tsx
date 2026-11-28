@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import AccessTimeRoundedIcon from '@mui/icons-material/AccessTimeRounded'
 import CameraAltRoundedIcon from '@mui/icons-material/CameraAltRounded'
 import MusicNoteRoundedIcon from '@mui/icons-material/MusicNoteRounded'
@@ -26,13 +26,29 @@ export default function App(): React.JSX.Element {
   const [cameraOpen, setCameraOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [mapControlsOpen, setMapControlsOpen] = useState(false)
+  const [mapAvailable, setMapAvailable] = useState(false)
+  const [mapDisplayOverride, setMapDisplayOverride] = useState<'map' | 'carplay' | null>(null)
   const [ocrSpeed, setOcrSpeed] = useState<SpeedReading>({ ...EMPTY_SPEED })
 
   const backgroundColor = DEFAULT_BACKGROUND
+  const bigmapDefaultMode = settings?.bigmapDefaultMode !== false
+  const presentedBigmapMode = mapDisplayOverride === 'map' || (mapDisplayOverride === null && bigmapDefaultMode)
+  const presentedView = mapDisplayOverride === 'map' ? 'map' : view
+  const mapExpanded = presentedBigmapMode && presentedView === 'map'
   const cameraVisible = cameraOpen || reverse
-  const mapVisible = view === 'map' && !cameraVisible && !clockOpen && !settingsOpen
+  const mapVisible = (presentedView === 'map' || !presentedBigmapMode) && !cameraVisible && !clockOpen && !settingsOpen
   const speedMph = ocrSpeed.current == null ? null :
     ocrSpeed.unit === 'km/h' ? ocrSpeed.current / 1.609344 : ocrSpeed.current
+
+  const mapAvailabilityChanged = useCallback((available: boolean) => {
+    setMapAvailable(available)
+    if (!available) setMapDisplayOverride(null)
+  }, [])
+
+  const changeMapPresentation = useCallback((expanded: boolean) => {
+    setMapDisplayOverride(expanded ? 'map' : 'carplay')
+    setMapControlsOpen(false)
+  }, [])
 
   useEffect(() => {
     if (!mapVisible) setMapControlsOpen(false)
@@ -51,15 +67,22 @@ export default function App(): React.JSX.Element {
   const selectView = (next: Exclude<PlayPortView, 'map'>) => {
     setClockOpen(false)
     setCameraOpen(false)
+    setMapDisplayOverride(null)
+    if (!bigmapDefaultMode) setMapControlsOpen(false)
     setView((current) => current === next ? 'map' : next)
   }
 
   return (
     <div className="dashboard-page" style={{ backgroundColor }}>
-      <section className="round-dashboard" style={{ backgroundColor }}>
-        <PlayPortSurface view={view} onSpeed={setOcrSpeed} />
+      <section className="round-dashboard" style={{ backgroundColor }}
+        data-display-mode={presentedBigmapMode ? 'bigmap-default-mode' : 'normal-carplay'}
+        data-map-preview={mapDisplayOverride ?? 'default'} data-map-feed-available={mapAvailable}>
+        <PlayPortSurface view={view} mapExpanded={mapDisplayOverride === 'map'}
+          bigmapDefaultMode={presentedBigmapMode} onSpeed={setOcrSpeed} onMapAvailable={mapAvailabilityChanged}
+          mapPinchEnabled={mapAvailable && !settingsOpen && !cameraVisible && !clockOpen}
+          mapPinchExpanded={mapExpanded} onMapPinch={changeMapPresentation} />
 
-        {!settingsOpen && !cameraVisible && !clockOpen && (
+        {presentedBigmapMode && !settingsOpen && !cameraVisible && !clockOpen && (
           <header className="top-hud" aria-label="Time and speed">
             <time>{time.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time>
             <span className="top-hud-divider" aria-hidden="true" />
@@ -85,6 +108,13 @@ export default function App(): React.JSX.Element {
         {settingsOpen && (
           <div className="dashboard-overlay settings-overlay">
             <SystemMenu
+              bigmapDefaultMode={bigmapDefaultMode}
+              onBigmapDefaultModeChange={(value) => {
+                if (settings) saveSettings({ ...settings, bigmapDefaultMode: value })
+                setMapDisplayOverride(null)
+                setView('map')
+                setMapControlsOpen(false)
+              }}
               gpsSmoothing={settings?.gpsSmoothing ?? 0.55}
               onGpsSmoothingChange={(gpsSmoothing) => {
                 if (settings) saveSettings({ ...settings, gpsSmoothing })
@@ -107,12 +137,13 @@ export default function App(): React.JSX.Element {
 
         {!settingsOpen && !reverse && !clockOpen && (
           <nav id="dashboard-controls" className="dashboard-dock" aria-label="Dashboard controls"
-            data-map={view === 'map' && !cameraOpen} hidden={mapVisible && !mapControlsOpen}>
+            data-map={(presentedView === 'map' || !presentedBigmapMode) && !cameraOpen} hidden={mapVisible && !mapControlsOpen}>
             <DockButton
               label="Clock"
               active={clockOpen}
               onClick={() => {
                 setCameraOpen(false)
+                setMapDisplayOverride(null)
                 setClockOpen((open) => !open)
               }}
               icon={<AccessTimeRoundedIcon />}
@@ -134,6 +165,7 @@ export default function App(): React.JSX.Element {
               active={cameraOpen}
               onClick={() => {
                 setClockOpen(false)
+                setMapDisplayOverride(null)
                 setCameraOpen((open) => !open)
               }}
               icon={<CameraAltRoundedIcon />}

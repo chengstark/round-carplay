@@ -7,6 +7,8 @@ import { readDeveloperControls, saveDeveloperControls } from '../developerContro
 
 type Page = 'home' | 'wifi' | 'gps' | 'system' | 'developer'
 type Props = {
+  bigmapDefaultMode: boolean
+  onBigmapDefaultModeChange(value: boolean): void
   gpsSmoothing: number
   onGpsSmoothingChange(value: number): void
   onClose(): void
@@ -25,7 +27,7 @@ export function SettingsIcon({ name }: { name: 'back' | 'wifi' | 'gps' | 'system
   return <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]} /></svg>
 }
 
-export default function SystemMenu({ gpsSmoothing, onGpsSmoothingChange, onClose }: Props): React.JSX.Element {
+export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChange, gpsSmoothing, onGpsSmoothingChange, onClose }: Props): React.JSX.Element {
   const [page, setPage] = useState<Page>('home')
   const [developer, setDeveloper] = useState(readDeveloperControls)
   const changeDeveloper = (value: typeof developer) => {
@@ -151,6 +153,14 @@ export default function SystemMenu({ gpsSmoothing, onGpsSmoothingChange, onClose
 
       <div className={`settings-body ${page === 'home' ? 'settings-home' : ''}`} key={page + (selected?.ssid || '')} tabIndex={-1}>
         {page === 'home' && <>
+          <div className="settings-display-mode">
+            <button type="button" className="settings-action settings-secondary" role="switch"
+              id="bigmap-default-mode" aria-label="Big map default mode" aria-checked={bigmapDefaultMode}
+              onClick={() => onBigmapDefaultModeChange(!bigmapDefaultMode)}>
+              Big map default mode: {bigmapDefaultMode ? 'On' : 'Off'}
+            </button>
+            <p className="settings-note">{bigmapDefaultMode ? 'Full map dashboard. Switch off for normal CarPlay.' : 'Normal CarPlay, fitted to the round screen.'}</p>
+          </div>
           <BrightnessControls />
           {phone && <div className="settings-note" role="status">
             <strong>CarPlay phone</strong><p>{phone.message}</p>
@@ -160,7 +170,7 @@ export default function SystemMenu({ gpsSmoothing, onGpsSmoothingChange, onClose
               onClick={() => {
                 setPhone(phone.state === 'paired'
                   ? { state: 'connecting', message: 'Connecting using your saved Bluetooth pairing…' }
-                  : { state: 'pairing', message: 'Select PlayPort in iPhone Bluetooth settings and approve the code.' })
+                  : { state: 'pairing', message: 'Opening pairing. Follow the device name and code shown here.' })
                 void fetch('/api/phone', { method: 'POST' }).then(response => {
                   if (!response.ok) throw new Error('Phone connection service is unavailable')
                 }).catch(error => setPhone({ state: 'error', message: errorText(error) }))

@@ -17,6 +17,10 @@ export class PlayPortVideo {
   private lastKeyframeRequest = -Infinity
   private freshAfterUs = -Infinity
   private currentConfig: VideoConfigMessage | null = null
+  private recoveryTimer: ReturnType<typeof setTimeout> | null = null
+  private recoveryDelayMs = 250
+  private softwareFallback = false
+  private generation = 0
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -28,7 +32,7 @@ export class PlayPortVideo {
 
   configure(message: VideoConfigMessage): void {
     const previous = this.currentConfig
-    if (this.decoder?.state === 'configured' && previous &&
+    if (previous &&
         previous.codec === message.codec && previous.width === message.width && previous.height === message.height &&
         previous.codecData.length === message.codecData.length &&
         previous.codecData.every((byte, index) => byte === message.codecData[index])) return
@@ -41,42 +45,54 @@ export class PlayPortVideo {
       this.onError('PlayPort must use H.264 for this display.')
       return
     }
+    this.currentConfig = { ...message, codecData: message.codecData.slice() }
+    this.usesDescription = message.codecData.length > 4
+    this.timestampUs = 0
+    this.createDecoder()
+  }
 
-    const descriptionPresent = message.codecData.length > 4
-    const decoder = new VideoDecoder({
-      output: (frame) => this.draw(frame),
-      error: (error) => {
-        this.onError(error.message)
-        this.requestKeyframe()
-      }
-    })
+  private createDecoder(): void {
+    const message = this.currentConfig
+    if (!message) return
+    const generation = ++this.generation
     try {
+      const decoder = new VideoDecoder({
+        output: (frame) => {
+          if (generation !== this.generation) { frame.close(); return }
+          this.draw(frame)
+        },
+        error: (error) => {
+          if (generation !== this.generation) return
+          this.recover(error, true)
+        }
+      })
+      this.decoder = decoder
       const configuration: VideoDecoderConfig = {
         codec: avcCodecString(message.codecData),
         codedWidth: message.width,
         codedHeight: message.height,
-        hardwareAcceleration: 'prefer-hardware',
+        hardwareAcceleration: this.softwareFallback ? 'prefer-software' : 'prefer-hardware',
         optimizeForLatency: true,
-        ...(descriptionPresent ? { description: message.codecData } : {})
+        ...(this.usesDescription ? { description: message.codecData } : {})
       }
       decoder.configure(configuration)
       this.decoderConfig = configuration
-      this.decoder = decoder
-      this.usesDescription = descriptionPresent
-      this.timestampUs = 0
       this.configured = true
-      this.currentConfig = { ...message, codecData: message.codecData.slice() }
-      this.canvas.width = message.width
-      this.canvas.height = message.height
+      this.waitingForKeyframe = true
+      // Resizing clears the canvas. Keep the last good image through codec
+      // updates and recovery; draw() resizes only when a new frame is ready.
       this.onError('')
     } catch (error) {
-      decoder.close()
-      this.onError(error instanceof Error ? error.message : String(error))
+      this.recover(error, true)
     }
   }
 
   push(message: VideoFrameMessage): void {
-    if (!this.decoder || !this.configured || this.decoder.state !== 'configured') return
+    if (!this.decoder || !this.configured) return
+    if (this.decoder.state !== 'configured') {
+      this.recover(new Error('Video decoder stopped.'), true)
+      return
+    }
     // A slow Pi decoder must not retain an ever-growing history of frames.
     // Reset the H.264 reference chain and resume only at a fresh keyframe.
     if (this.decoder.decodeQueueSize >= 6 && this.decoderConfig) {
@@ -85,16 +101,12 @@ export class PlayPortVideo {
         this.decoder.configure(this.decoderConfig)
         this.waitingForKeyframe = true
       } catch (error) {
-        this.onError(error instanceof Error ? error.message : String(error))
+        this.recover(error, true)
         return
       }
     }
     if (this.waitingForKeyframe && !message.keyframe) {
-      const now = performance.now()
-      if (now - this.lastKeyframeRequest > 1_000) {
-        this.lastKeyframeRequest = now
-        this.requestKeyframe()
-      }
+      this.requestRecoveryKeyframe()
       return
     }
     if (message.keyframe) this.waitingForKeyframe = false
@@ -108,12 +120,46 @@ export class PlayPortVideo {
         data
       }))
     } catch (error) {
-      this.onError(error instanceof Error ? error.message : String(error))
+      this.recover(error, false)
+    }
+  }
+
+  private requestRecoveryKeyframe(): void {
+    const now = performance.now()
+    if (now - this.lastKeyframeRequest > 1_000) {
+      this.lastKeyframeRequest = now
       this.requestKeyframe()
     }
   }
 
+  private recover(error: unknown, fallback: boolean): void {
+    if (!this.currentConfig || this.recoveryTimer !== null) return
+    this.onError(error instanceof Error ? error.message : String(error))
+    this.softwareFallback ||= fallback
+    this.configured = false
+    this.waitingForKeyframe = true
+    ++this.generation
+    if (this.decoder) {
+      try { this.decoder.close() } catch {}
+      this.decoder = null
+    }
+    // A failed decoder is closed by WebCodecs: requesting IDRs alone cannot
+    // revive it. Rebuild with bounded backoff, then ask for a fresh reference.
+    const delay = this.recoveryDelayMs
+    this.recoveryDelayMs = Math.min(delay * 2, 5_000)
+    this.recoveryTimer = setTimeout(() => {
+      this.recoveryTimer = null
+      this.createDecoder()
+      if (this.configured) this.requestRecoveryKeyframe()
+    }, delay)
+  }
+
   close(): void {
+    ++this.generation
+    if (this.recoveryTimer !== null) clearTimeout(this.recoveryTimer)
+    this.recoveryTimer = null
+    this.recoveryDelayMs = 250
+    this.softwareFallback = false
     this.configured = false
     this.decoderConfig = null
     this.currentConfig = null
@@ -133,7 +179,8 @@ export class PlayPortVideo {
         this.decoder.configure(this.decoderConfig)
       }
     } catch (error) {
-      this.onError(error instanceof Error ? error.message : String(error))
+      this.recover(error, true)
+      return
     }
     this.waitingForKeyframe = true
     this.requestKeyframe()
@@ -162,6 +209,11 @@ export class PlayPortVideo {
         context.imageSmoothingEnabled = true
         context.imageSmoothingQuality = 'high'
         context.drawImage(frame, 0, 0, width, height)
+        this.recoveryDelayMs = 250
+      } else {
+        this.onError('Video canvas is unavailable.')
+        this.requestRecoveryKeyframe()
+        return
       }
       if (frame.timestamp > this.freshAfterUs) this.onFrame()
       this.onSourceFrame?.(frame)

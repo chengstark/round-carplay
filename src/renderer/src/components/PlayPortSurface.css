@@ -18,6 +18,8 @@
   image-rendering: auto;
 }
 
+.playport-surface[data-map-pinch-enabled="true"] { touch-action: none; }
+
 .playport-main {
   opacity: 0;
   pointer-events: none;
@@ -37,6 +39,20 @@
   opacity: 1;
   pointer-events: auto;
   touch-action: none;
+}
+
+/* The main CarPlay stream already advertises a circular safe area. Display
+   its full frame: CarPlay keeps controls inside and draws its background out
+   to the circular edge. Both decoders stay mounted when this mode changes. */
+.playport-surface[data-bigmap-default-mode="false"]:not([data-native="true"]) .playport-map {
+  display: none;
+}
+.playport-surface[data-bigmap-default-mode="false"]:not([data-native="true"]) .playport-main {
+  opacity: 1;
+  pointer-events: auto;
+  touch-action: none;
+  clip-path: none;
+  transform: none;
 }
 
 .native-preview { position: fixed; inset: 0; background: #090b0d; }

@@ -9,6 +9,8 @@ import {
   type VehicleUiSnapshot
 } from '../playport/protocol'
 import { PlayPortVideo } from '../playport/video'
+import { MapFeedAvailability } from '../playport/mapFeed'
+import { MapDoubleTap, MapPinchGesture } from '../playport/mapGesture'
 import { AppLaunch, type AppLaunchState } from '../playport/appLaunch'
 import NavigationTrip from './NavigationTrip'
 import { SpeedReader } from '../playport/speedReader'
@@ -20,6 +22,12 @@ export type PlayPortView = 'map' | 'media' | 'phone'
 type Props = {
   view: PlayPortView
   native?: boolean
+  bigmapDefaultMode?: boolean
+  mapExpanded?: boolean
+  onMapAvailable?: (available: boolean) => void
+  mapPinchEnabled?: boolean
+  mapPinchExpanded?: boolean
+  onMapPinch?: (expanded: boolean) => void
   onSpeed?: (reading: SpeedReading) => void
 }
 
@@ -30,14 +38,57 @@ function appForView(view: PlayPortView): CarPlayApp | null {
   return view === 'media' ? 'youtube-music' : view === 'phone' ? 'phone' : null
 }
 
-export default function PlayPortSurface({ view, native = false, onSpeed }: Props): React.JSX.Element {
+type TouchContact = Extract<ClientMessage, { type: 'touch' }>['contacts'][number]
+
+export default function PlayPortSurface({ view, native = false, bigmapDefaultMode = true, mapExpanded = false,
+  onMapAvailable, onSpeed, mapPinchEnabled = false, mapPinchExpanded = false, onMapPinch }: Props): React.JSX.Element {
+  const visibleView = mapExpanded ? 'map' : view
+  const fullCarPlay = native || !bigmapDefaultMode
+  // Presentation changes must not recreate the WebSocket or either decoder.
+  // Their long-lived callbacks read the active presentation through this ref.
+  const fullCarPlayRef = useRef(fullCarPlay)
+  fullCarPlayRef.current = fullCarPlay
   const mapCanvas = useRef<HTMLCanvasElement>(null)
   const mainCanvas = useRef<HTMLCanvasElement>(null)
   const socket = useRef<WebSocket | null>(null)
   const sessionActive = useRef(false)
   const currentView = useRef(view)
-  currentView.current = view
+  currentView.current = visibleView
   const activePointer = useRef<number | null>(null)
+  const pinch = useRef(new MapPinchGesture())
+  const doubleTap = useRef(new MapDoubleTap())
+  const pendingTouch = useRef<{ first: TouchContact; last: TouchContact } | null>(null)
+  const touchTimer = useRef<number | null>(null)
+  const nativeTouchStarted = useRef(false)
+
+  const flushTouch = useCallback(() => {
+    if (touchTimer.current !== null) window.clearTimeout(touchTimer.current)
+    touchTimer.current = null
+    const pending = pendingTouch.current
+    pendingTouch.current = null
+    if (!pending || activePointer.current === null || socket.current?.readyState !== WebSocket.OPEN) return
+    socket.current.send(JSON.stringify({ type: 'touch', contacts: [pending.first] } satisfies ClientMessage))
+    nativeTouchStarted.current = true
+    if (pending.last !== pending.first) socket.current.send(JSON.stringify({ type: 'touch', contacts: [pending.last] } satisfies ClientMessage))
+  }, [])
+
+  const cancelTouch = useCallback(() => {
+    if (touchTimer.current !== null) window.clearTimeout(touchTimer.current)
+    touchTimer.current = null
+    pendingTouch.current = null
+    if (nativeTouchStarted.current && socket.current?.readyState === WebSocket.OPEN) {
+      socket.current.send(JSON.stringify({ type: 'touch', contacts: [] } satisfies ClientMessage))
+    }
+    nativeTouchStarted.current = false
+    const id = activePointer.current
+    activePointer.current = null
+    if (id !== null && mainCanvas.current?.hasPointerCapture(id)) mainCanvas.current.releasePointerCapture(id)
+  }, [])
+
+  useEffect(() => {
+    doubleTap.current.reset()
+    if (!mapPinchEnabled) { pinch.current.reset(); cancelTouch() }
+  }, [mapPinchEnabled, mapPinchExpanded, cancelTouch])
   const mainPlayer = useRef<PlayPortVideo | null>(null)
   const appLauncher = useRef<AppLaunch | null>(null)
   const [appLaunch, setAppLaunch] = useState<AppLaunchState>({ state: 'idle' })
@@ -56,6 +107,8 @@ export default function PlayPortSurface({ view, native = false, onSpeed }: Props
   const [speed, setSpeed] = useState<SpeedReading>({ ...EMPTY_SPEED })
   const speedOutput = useRef(onSpeed)
   speedOutput.current = onSpeed
+  const mapAvailabilityOutput = useRef(onMapAvailable)
+  mapAvailabilityOutput.current = onMapAvailable
 
   const resetApp = useCallback(() => appLauncher.current?.cancel(), [])
   const launchApp = useCallback((app: CarPlayApp) => appLauncher.current?.open(app), [])
@@ -71,21 +124,25 @@ export default function PlayPortSurface({ view, native = false, onSpeed }: Props
       }
     }
     const requestKeyframe = () => send({ type: 'keyframe' })
-    const speedReader = new SpeedReader(() => !native && sessionActive.current && currentView.current === 'map' &&
+    const mapAvailability = new MapFeedAvailability(available => mapAvailabilityOutput.current?.(available))
+    const speedReader = new SpeedReader(() => !fullCarPlayRef.current && sessionActive.current && currentView.current === 'map' &&
       navigation.current?.active === true && /google.*maps/i.test(navigation.current.sourceName || ''), reading => {
         setSpeed(reading)
         speedOutput.current?.(reading)
       })
     const mapVideo = new PlayPortVideo(
       mapCanvas.current,
-      () => setConnection('live'),
+      () => {
+        mapAvailability.frame()
+        if (!fullCarPlayRef.current) setConnection('live')
+      },
       setError,
       requestKeyframe
     )
     const mainVideo = new PlayPortVideo(
       mainCanvas.current,
       () => {
-        if (native) setConnection('live')
+        if (fullCarPlayRef.current) setConnection('live')
         appLauncher.current?.frame()
       },
       setError,
@@ -116,7 +173,8 @@ export default function PlayPortSurface({ view, native = false, onSpeed }: Props
             if (message.vehicle) { navigation.current = message.vehicle.navigation; setVehicle(message.vehicle) }
             if (message.type === 'hello' || message.type === 'session') {
               sessionActive.current = message.sessionActive === true
-              if (!sessionActive.current) { resetApp(); speedReader.reset() }
+              mapAvailability.session(sessionActive.current)
+              if (!sessionActive.current) { resetApp(); speedReader.reset(); cancelTouch() }
               else {
                 const app = appForView(currentView.current)
                 if (app) launchApp(app)
@@ -127,6 +185,8 @@ export default function PlayPortSurface({ view, native = false, onSpeed }: Props
             }
             if (message.type === 'bridge' && message.sessionActive === false) {
               sessionActive.current = false
+              cancelTouch()
+              mapAvailability.session(false)
               speedReader.reset()
               resetApp()
               setError(message.message || 'PlayPort is unavailable')
@@ -138,6 +198,9 @@ export default function PlayPortSurface({ view, native = false, onSpeed }: Props
         const message = parseWireMessage(event.data)
         if (!message) return
         switch (message.kind) {
+          case 'screen-active':
+            if (message.streamType === MAP_SCREEN_STREAM) mapAvailability.stream(message.active)
+            break
           case 'video-config':
             if (message.streamType === MAP_SCREEN_STREAM) mapVideo.configure(message)
             else if (message.streamType === MAIN_SCREEN_STREAM) mainVideo.configure(message)
@@ -163,6 +226,8 @@ export default function PlayPortSurface({ view, native = false, onSpeed }: Props
         if (socket.current === next) socket.current = null
         if (stopped) return
         sessionActive.current = false
+        cancelTouch()
+        mapAvailability.session(false)
         speedReader.reset()
         resetApp()
         setConnection('offline')
@@ -178,6 +243,10 @@ export default function PlayPortSurface({ view, native = false, onSpeed }: Props
 
     return () => {
       stopped = true
+      cancelTouch()
+      pinch.current.reset()
+      doubleTap.current.reset()
+      mapAvailability.session(false)
       window.removeEventListener('pointerdown', unlockAudio)
       if (reconnectTimer.current !== null) window.clearTimeout(reconnectTimer.current)
       appLauncher.current?.cancel()
@@ -189,7 +258,7 @@ export default function PlayPortSurface({ view, native = false, onSpeed }: Props
       speedReader.close()
       audio.close()
     }
-  }, [launchApp, resetApp, native])
+  }, [launchApp, resetApp, native, cancelTouch])
 
   const send = (message: ClientMessage) => {
     if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify(message))
@@ -207,60 +276,117 @@ export default function PlayPortSurface({ view, native = false, onSpeed }: Props
     if (app) launchApp(app)
     return () => {
       // Keep the prepared main screen alive while the map covers it.
-      if (activePointer.current !== null && socket.current?.readyState === WebSocket.OPEN) {
-        socket.current.send(JSON.stringify({ type: 'touch', contacts: [] } satisfies ClientMessage))
-      }
-      activePointer.current = null
+      cancelTouch()
     }
-  }, [view, launchApp, resetApp])
+  }, [view, launchApp, resetApp, cancelTouch])
 
   const sendTouch = (event: React.PointerEvent<HTMLCanvasElement>, down: boolean) => {
     const bounds = event.currentTarget.getBoundingClientRect()
     if (bounds.width <= 0 || bounds.height <= 0) return
-    send({ type: 'touch', contacts: [{
+    const contact: TouchContact = {
       id: 0,
       x: Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width)),
       y: Math.max(0, Math.min(1, (event.clientY - bounds.top) / bounds.height)),
       down
-    }] })
+    }
+    if (down && pendingTouch.current) pendingTouch.current.last = contact
+    else {
+      send({ type: 'touch', contacts: [contact] })
+      nativeTouchStarted.current = down
+    }
   }
 
   const releaseTouch = (event: React.PointerEvent<HTMLCanvasElement>) => {
     if (activePointer.current !== event.pointerId) return
     event.preventDefault()
+    flushTouch()
     sendTouch(event, false)
     activePointer.current = null
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
   }
 
+  const finishPinch = (event: React.PointerEvent<HTMLElement>, cancelled = false) => {
+    const consumed = pinch.current.isMultitouch
+    const bounds = event.currentTarget.getBoundingClientRect()
+    let collapse = false
+    if (cancelled || consumed) doubleTap.current.reset()
+    else if (mapPinchEnabled && mapPinchExpanded) {
+      collapse = doubleTap.current.end(event.pointerId, (event.clientX - bounds.left) / bounds.width,
+        (event.clientY - bounds.top) / bounds.width, event.timeStamp)
+    }
+    const expanded = pinch.current.end(event.pointerId, cancelled)
+    if (consumed || collapse) { event.preventDefault(); event.stopPropagation() }
+    if (collapse) onMapPinch?.(false)
+    else if (expanded !== null) onMapPinch?.(expanded)
+  }
+
   return (
-    <main className="playport-surface" data-view={view}
-      data-native={native} data-app-ready={appLaunch.state === 'displaying' && appLaunch.app === appForView(view)} aria-label={native ? 'Full native CarPlay' : 'CarPlay'}>
+    <main className="playport-surface" data-view={visibleView}
+      data-native={native} data-bigmap-default-mode={bigmapDefaultMode}
+      data-map-pinch-enabled={mapPinchEnabled}
+      onPointerDownCapture={event => {
+        if (!mapPinchEnabled || event.pointerType !== 'touch' ||
+            (event.target !== event.currentTarget && !(event.target instanceof HTMLCanvasElement))) return
+        const bounds = event.currentTarget.getBoundingClientRect()
+        pinch.current.start(event.pointerId, (event.clientX - bounds.left) / bounds.width,
+          (event.clientY - bounds.top) / bounds.width, mapPinchExpanded)
+        if (pinch.current.isMultitouch) {
+          doubleTap.current.reset()
+          cancelTouch()
+          event.preventDefault()
+          event.stopPropagation()
+          for (const id of pinch.current.pointerIds) event.currentTarget.setPointerCapture(id)
+        } else {
+          if (mapPinchExpanded) doubleTap.current.start(event.pointerId, (event.clientX - bounds.left) / bounds.width,
+            (event.clientY - bounds.top) / bounds.width, event.timeStamp)
+          event.currentTarget.setPointerCapture(event.pointerId)
+        }
+      }}
+      onPointerMoveCapture={event => {
+        const bounds = event.currentTarget.getBoundingClientRect()
+        pinch.current.move(event.pointerId, (event.clientX - bounds.left) / bounds.width,
+          (event.clientY - bounds.top) / bounds.width)
+        doubleTap.current.move(event.pointerId, (event.clientX - bounds.left) / bounds.width,
+          (event.clientY - bounds.top) / bounds.width)
+        if (pinch.current.isMultitouch) { event.preventDefault(); event.stopPropagation() }
+      }}
+      onPointerUpCapture={event => finishPinch(event)}
+      onPointerCancelCapture={event => finishPinch(event, true)}
+      data-app-ready={appLaunch.state === 'displaying' && appLaunch.app === appForView(visibleView)} aria-label={fullCarPlay ? 'Full native CarPlay' : 'CarPlay map dashboard'}>
       <canvas ref={mapCanvas} className="playport-map" width={1024} height={1024} />
       <canvas ref={mainCanvas} className="playport-main" width={1024} height={1024}
         aria-label="Interactive CarPlay main screen"
         onPointerDown={event => {
-          if ((!native && (appLaunch.state !== 'displaying' || appLaunch.app !== appForView(view))) ||
+          if ((!fullCarPlay && (appLaunch.state !== 'displaying' || appLaunch.app !== appForView(visibleView))) ||
               !sessionActive.current || event.button !== 0 || activePointer.current !== null) return
           event.preventDefault()
           activePointer.current = event.pointerId
           event.currentTarget.setPointerCapture(event.pointerId)
-          sendTouch(event, true)
+          if (mapPinchEnabled && event.pointerType === 'touch') {
+            const bounds = event.currentTarget.getBoundingClientRect()
+            const contact: TouchContact = { id: 0, down: true,
+              x: Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width)),
+              y: Math.max(0, Math.min(1, (event.clientY - bounds.top) / bounds.height)) }
+            pendingTouch.current = { first: contact, last: contact }
+            // Wait briefly for the second finger; an ordinary tap still sends
+            // its down/up pair immediately on release, without waiting here.
+            touchTimer.current = window.setTimeout(flushTouch, 160)
+          } else sendTouch(event, true)
         }}
         onPointerMove={event => {
           if (activePointer.current !== event.pointerId) return
           event.preventDefault()
           sendTouch(event, true)
         }}
-        onPointerUp={releaseTouch} onPointerCancel={releaseTouch} onLostPointerCapture={releaseTouch}
+        onPointerUp={releaseTouch} onPointerCancel={cancelTouch} onLostPointerCapture={cancelTouch}
       />
       <div className="playport-vignette" />
-      {!native && view !== 'map' && appLaunch.state !== 'displaying' && connection === 'live' && (
+      {!fullCarPlay && visibleView !== 'map' && appLaunch.state !== 'displaying' && connection === 'live' && (
         <div className="playport-app-status" role="status">
           <strong>{appLaunch.state === 'error' ? 'Could not open app' :
-            `Opening ${view === 'phone' ? 'Phone' : 'YouTube Music'}…`}</strong>
+            `Opening ${visibleView === 'phone' ? 'Phone' : 'YouTube Music'}…`}</strong>
           {appLaunch.message && <span>{appLaunch.message}</span>}
-          {appLaunch.state === 'error' && <button type="button" onClick={() => launchApp(appForView(view)!)}>Try again</button>}
+          {appLaunch.state === 'error' && <button type="button" onClick={() => launchApp(appForView(visibleView)!)}>Try again</button>}
         </div>
       )}
 
@@ -269,9 +395,9 @@ export default function PlayPortSurface({ view, native = false, onSpeed }: Props
         <button type="button" onClick={() => nativeKey('home')}>CarPlay Home</button>
         <button type="button" onClick={() => nativeKey('back')}>Back</button>
       </nav>}
-      {!native && view === 'map' && <Guidance navigation={vehicle?.navigation} />}
-      {!native && view === 'map' && connection === 'live' && <NavigationTrip navigation={vehicle?.navigation} />}
-      {!native && view === 'map' && connection === 'live' && (
+      {!fullCarPlay && visibleView === 'map' && <Guidance navigation={vehicle?.navigation} />}
+      {!fullCarPlay && visibleView === 'map' && connection === 'live' && <NavigationTrip navigation={vehicle?.navigation} />}
+      {!fullCarPlay && visibleView === 'map' && connection === 'live' && (
         <aside className="playport-speed-box" data-source="carplay-ocr"
           aria-label={`CarPlay OCR speed: limit ${speed.limit ?? 'unavailable'}, current ${speed.current ?? 'unavailable'} ${speed.unit || 'mph'}`}>
           <span className="playport-speed-limit"><small>LIMIT</small><strong>{speed.limit ?? '--'}</strong></span>

@@ -9,6 +9,7 @@ export type ExtraConfig = DongleConfig & {
   cameraHorizontalFlip: boolean,
   cameraVerticalFlip: boolean,
   gpsSmoothing: number,
+  bigmapDefaultMode?: boolean,
   bindings: KeyBindings,
 }
 
