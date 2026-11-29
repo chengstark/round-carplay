@@ -26,9 +26,14 @@ bool beginPending = false;
 uint32_t scanAt = 0, joinAt = 0, homeRetryAt = 0, preferredRetryAt = 0;
 uint32_t joinAttempts = 0, joinTimeouts = 0;
 uint32_t lastJoinFailureReason = 0;
+uint32_t scanAttempts = 0, scanFailures = 0;
+int lastScanStatus = WIFI_SCAN_FAILED, lastScanCount = 0;
+bool lastPreferredVisible = false, lastHomeVisible = false;
 int lastBeginStatus = WL_IDLE_STATUS;
 std::atomic<uint32_t> lastDisconnectReason{0};
 constexpr uint32_t kJoinTimeoutMs = 10000, kPreferredCheckMs = 10000, kScanRetryMs = 3000;
+// Matches the managed 2.4 GHz AP profile in deploy/pi/network.py.
+constexpr uint8_t kCarplayChannel = 6;
 WebServer server(80);
 bool configured = false, armed = false, wasConnected = false, hadSerial = false;
 bool otaInProgress = false;
@@ -80,7 +85,7 @@ String statusJson() {
     "\"software_state_only\":true,\"wifi_connected\":" +
     (WiFi.status() == WL_CONNECTED ? "true" : "false") +
     ",\"ip\":\"" + WiFi.localIP().toString() +
-    "\",\"build\":\"v5.1.2-dual-wifi\",\"network_schema\":2,\"preferred_configured\":" +
+    "\",\"build\":\"v5.1.4-dual-wifi\",\"network_schema\":2,\"preferred_configured\":" +
     (hasPreferred ? "true" : "false") + ",\"network_role\":\"" +
     (usingPreferred ? "preferred" : "home") + "\",\"ssid_hex\":\"" +
     hexText(WiFi.SSID().c_str()) + "\",\"preferred_ssid_hex\":\"" +
@@ -88,7 +93,15 @@ String statusJson() {
     joinAttempts + ",\"wifi_join_timeouts\":" + joinTimeouts +
     ",\"wifi_last_begin_status\":" + lastBeginStatus +
     ",\"wifi_last_join_failure_reason\":" + lastJoinFailureReason +
-    ",\"wifi_last_disconnect_reason\":" + lastDisconnectReason.load(std::memory_order_relaxed) + "}";
+    ",\"wifi_last_disconnect_reason\":" + lastDisconnectReason.load(std::memory_order_relaxed) +
+    ",\"wifi_scan_attempts\":" + scanAttempts + ",\"wifi_scan_failures\":" + scanFailures +
+    ",\"wifi_scan_status\":" + lastScanStatus + ",\"wifi_scan_count\":" + lastScanCount +
+    ",\"wifi_preferred_seen\":" + (lastPreferredVisible ? "true" : "false") +
+    ",\"wifi_home_seen\":" + (lastHomeVisible ? "true" : "false") +
+    ",\"wifi_scan_pending\":" + (scanPending ? "true" : "false") +
+    ",\"wifi_begin_pending\":" + (beginPending ? "true" : "false") +
+    ",\"wifi_join_pending\":" + (joinPending ? "true" : "false") +
+    ",\"ota_in_progress\":" + (otaInProgress ? "true" : "false") + "}";
 }
 bool press(uint8_t pin, uint32_t duration, Transport source) {
   if ((duration != 100 && duration != 2000 && duration != 20000) ||
@@ -188,6 +201,7 @@ void maintainWifi() {
   }
   if (scanPending) {
     const int16_t count = WiFi.scanComplete();
+    lastScanStatus = count;
     if (count == WIFI_SCAN_RUNNING && static_cast<uint32_t>(now - scanAt) < 15000) return;
     bool homeVisible = false, preferredVisible = false;
     for (int16_t i = 0; i < count; ++i) {
@@ -195,6 +209,8 @@ void maintainWifi() {
       if (ssid == config.ssid) homeVisible = true;
       if (hasPreferred && ssid == preferred.ssid) preferredVisible = true;
     }
+    lastScanCount = count; lastPreferredVisible = preferredVisible; lastHomeVisible = homeVisible;
+    if (count < 0) ++scanFailures;
     WiFi.scanDelete(); scanPending = false;
     const int selected = cn5::chooseNetwork(homeVisible, preferredVisible, hasPreferred,
                                              now, homeRetryAt, preferredRetryAt);
@@ -205,7 +221,17 @@ void maintainWifi() {
   const uint32_t interval = connected ? kPreferredCheckMs : kScanRetryMs;
   if (static_cast<uint32_t>(now - scanAt) < interval) return;
   scanAt = now;
-  const int16_t result = WiFi.scanNetworks(true);
+  ++scanAttempts;
+  // Probe the known preferred SSID while remaining on home Wi-Fi. Directed
+  // probes also find a hotspot whose beacon omits its SSID during startup.
+  // Scanning all channels while associated can exceed this Arduino core's
+  // scan deadline (20 * dwell time). The Pi AP has a known fixed channel;
+  // probing it directly avoids repeatedly discarding late scan results.
+  const int16_t result = WiFi.scanNetworks(true, true, false, 300,
+                                          connected ? kCarplayChannel : 0,
+                                          connected ? preferred.ssid : nullptr);
+  lastScanStatus = result;
+  if (result == WIFI_SCAN_FAILED) ++scanFailures;
   scanPending = result == WIFI_SCAN_RUNNING || result >= 0;
 }
 void provision(char* line) {
