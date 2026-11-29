@@ -42,7 +42,7 @@ class LaunchTests(unittest.TestCase):
         command, argv, env = execute.call_args.args
         self.assertTrue(command.endswith('/playport/bin/server'))
         self.assertEqual(argv[argv.index('--diameter') + 1], '512')
-        self.assertEqual(argv[argv.index('--main-render-scale') + 1], '200')
+        self.assertEqual(argv[argv.index('--main-render-scale') + 1], '100')
         self.assertEqual(argv[argv.index('--bind') + 1], '192.168.2.9')
         self.assertEqual(argv[argv.index('--device-name') + 1], 'clock-99a370')
         self.assertIn('--no-audio', argv)

@@ -93,6 +93,43 @@ test('app switching keeps the decoder warm and only fresh submitted frames confi
   player.close()
 })
 
+test('hidden map frames keep decoding without painting and reveal the next delta without a restart', t => {
+  const saved = { VideoDecoder: global.VideoDecoder, EncodedVideoChunk: global.EncodedVideoChunk, window: global.window }
+  t.after(() => Object.assign(global, saved))
+  global.window = { devicePixelRatio: 1 }
+  let decoder, paint = false, drawn = 0, ready = 0, closed = 0, requests = 0
+  global.VideoDecoder = class {
+    state = 'unconfigured'; decodeQueueSize = 0; frames = []; resets = 0
+    constructor(callbacks) { decoder = this; this.output = callbacks.output }
+    configure() { this.state = 'configured' }
+    reset() { this.resets++ }
+    decode(chunk) { this.frames.push(chunk) }
+    close() { this.state = 'closed' }
+  }
+  global.EncodedVideoChunk = class { constructor(value) { Object.assign(this, value) } }
+  const canvas = { width: 480, height: 480, clientWidth: 0, clientHeight: 0,
+    getContext() { assert.ok(paint, 'hidden map must not acquire a drawing context'); return { drawImage() { drawn++ } } } }
+  const player = new PlayPortVideo(canvas, () => ready++, error => assert.equal(error, ''),
+    () => requests++, undefined, () => paint)
+  t.after(() => player.close())
+  player.configure({ codec: 1, width: 1024, height: 1024, codecData: new Uint8Array(), streamType: 111 })
+  const frame = keyframe => {
+    player.push({ keyframe, data: Uint8Array.from([0, 0, 0, 1, keyframe ? 0x65 : 0x41]) })
+    decoder.output({ timestamp: decoder.frames.at(-1).timestamp, displayWidth: 1024, displayHeight: 1024, close() { closed++ } })
+  }
+  frame(true); frame(false)
+  assert.equal(ready, 2, 'decoded hidden frames must still establish map availability')
+  assert.equal(drawn, 0)
+  assert.equal(canvas.width, 480, 'hiding the map must not grow its bitmap to source resolution')
+  assert.equal(canvas.height, 480)
+  paint = true; canvas.clientWidth = canvas.clientHeight = 480
+  frame(false)
+  assert.equal(drawn, 1)
+  assert.equal(decoder.resets, 0)
+  assert.equal(requests, 0, 'returning to the map needs neither a decoder restart nor an extra keyframe')
+  assert.equal(closed, 3)
+})
+
 function recoveringPlayer(t) {
   const saved = { VideoDecoder: global.VideoDecoder, EncodedVideoChunk: global.EncodedVideoChunk, window: global.window }
   t.after(() => Object.assign(global, saved))

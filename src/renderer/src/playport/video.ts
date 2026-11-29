@@ -29,7 +29,8 @@ export class PlayPortVideo {
     private readonly onFrame: () => void,
     private readonly onError: (message: string) => void,
     private readonly requestKeyframe: () => void,
-    private readonly onSourceFrame?: (frame: VideoFrame) => void
+    private readonly onSourceFrame?: (frame: VideoFrame) => void,
+    private readonly shouldPaint: () => boolean = () => true
   ) {}
 
   configure(message: VideoConfigMessage): void {
@@ -207,6 +208,15 @@ export class PlayPortVideo {
   private draw(frame: VideoFrame): void {
     const started = performance.now()
     try {
+      if (!this.shouldPaint()) {
+        // Keep H.264 references and feed availability current without resizing
+        // or uploading an invisible canvas at the source's full resolution.
+        trace('video.frame.hidden', { stream: this.streamType, timestampUs: frame.timestamp, generation: this.generation })
+        this.recoveryDelayMs = 250
+        if (frame.timestamp > this.freshAfterUs) this.onFrame()
+        this.onSourceFrame?.(frame)
+        return
+      }
       // Resample the full frame at the canvas's displayed pixel size. Keeping
       // a 512px backing store leaves all enlargement to the CSS compositor.
       // clientWidth/Height exclude the dashboard's HDMI aspect correction;

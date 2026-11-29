@@ -126,7 +126,7 @@ def main():
         (state / 'config.json').write_text(json.dumps({'wifiPassphrase': data['password']}))
         (state / 'config.json').chmod(0o600)
         command = [str(current / 'playport/bin/server'), '--device-name', device_name(data), '--wireless', '--round',
-                   '--diameter', '512', '--ui-scale', '100', '--main-render-scale', '200',
+                   '--diameter', '512', '--ui-scale', '100', '--main-render-scale', '100',
                    '--fps', '60', '--no-audio', '--wifi-ssid', data['ssid'], '--bt-address', data['phone'],
                    '--wifi-channel', wifi_channel(),
                    '--bt-bridge', str(current / 'playport/linux/bt-bridge/bt-bridge'),

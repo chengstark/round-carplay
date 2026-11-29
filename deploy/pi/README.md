@@ -48,7 +48,8 @@ automatically instead of leaving a permanently black display marked healthy.
   Touch, camera and OCR still need separate physical acceptance checks.
 - Pi 3 B has 1 GB RAM. Initial JVM/Node heap limits are 256/128 MB; Chromium,
   native allocations and the OS use additional RAM. These are starting budgets.
-- Current negotiation stays **512×512 map, 1024×1024 main, H.264, 60 fps**.
+- Current negotiation uses **512×512 map and main, H.264, 60 fps**.
+  Native main resolution avoids the fourfold pixel count of 2× supersampling.
   Physical panel is 480×480. Preserve the **1280×960@60** HDMI mapping and the
   existing 4:3 CSS compensation. The installer does not change HDMI modes.
 - External Wi-Fi remains available for maintenance; use the standalone

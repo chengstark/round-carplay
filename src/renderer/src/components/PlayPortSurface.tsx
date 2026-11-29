@@ -143,7 +143,9 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
         if (!fullCarPlayRef.current) setConnection('live')
       },
       setError,
-      requestKeyframe
+      requestKeyframe,
+      undefined,
+      () => !fullCarPlayRef.current
     )
     const mainVideo = new PlayPortVideo(
       mainCanvas.current,
