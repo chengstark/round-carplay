@@ -3,6 +3,9 @@
 #include <cstring>
 
 namespace cn5 {
+inline bool disconnectSettled(uint32_t elapsedMs, bool oldLinkConnected) {
+  return elapsedMs >= 150 && (!oldLinkConnected || elapsedMs >= 1500);
+}
 inline bool due(uint32_t now, uint32_t deadline) {
   return deadline == 0 || static_cast<int32_t>(now - deadline) >= 0;
 }

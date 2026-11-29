@@ -5,6 +5,7 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <cstring>
+#include <atomic>
 #include "wifi_selection.h"
 
 // DIRECT GPIO ONLY. LOW presses; open-drain HIGH releases. No PC817/relay driver.
@@ -21,7 +22,11 @@ WifiConfig config = {};
 struct PreferredNetwork { char ssid[33]; char password[65]; };
 PreferredNetwork preferred = {};
 bool hasPreferred = false, usingPreferred = false, scanPending = false, joinPending = false;
+bool beginPending = false;
 uint32_t scanAt = 0, joinAt = 0, homeRetryAt = 0, preferredRetryAt = 0;
+uint32_t joinAttempts = 0, joinTimeouts = 0;
+int lastBeginStatus = WL_IDLE_STATUS;
+std::atomic<uint32_t> lastDisconnectReason{0};
 constexpr uint32_t kJoinTimeoutMs = 10000, kPreferredCheckMs = 10000, kScanRetryMs = 3000;
 WebServer server(80);
 bool configured = false, armed = false, wasConnected = false, hadSerial = false;
@@ -74,11 +79,14 @@ String statusJson() {
     "\"software_state_only\":true,\"wifi_connected\":" +
     (WiFi.status() == WL_CONNECTED ? "true" : "false") +
     ",\"ip\":\"" + WiFi.localIP().toString() +
-    "\",\"build\":\"v5.1-dual-wifi\",\"network_schema\":2,\"preferred_configured\":" +
+    "\",\"build\":\"v5.1.1-dual-wifi\",\"network_schema\":2,\"preferred_configured\":" +
     (hasPreferred ? "true" : "false") + ",\"network_role\":\"" +
     (usingPreferred ? "preferred" : "home") + "\",\"ssid_hex\":\"" +
     hexText(WiFi.SSID().c_str()) + "\",\"preferred_ssid_hex\":\"" +
-    hexText(hasPreferred ? preferred.ssid : "") + "\"}";
+    hexText(hasPreferred ? preferred.ssid : "") + "\",\"wifi_join_attempts\":" +
+    joinAttempts + ",\"wifi_join_timeouts\":" + joinTimeouts +
+    ",\"wifi_last_begin_status\":" + lastBeginStatus +
+    ",\"wifi_last_disconnect_reason\":" + lastDisconnectReason.load(std::memory_order_relaxed) + "}";
 }
 bool press(uint8_t pin, uint32_t duration, Transport source) {
   if ((duration != 100 && duration != 2000 && duration != 20000) ||
@@ -137,15 +145,15 @@ void connectNetwork(bool usePreferred) {
   disarm();
   ArduinoOTA.end(); server.stop(); MDNS.end(); wasConnected = false;
   WiFi.scanDelete(); scanPending = false;
-  WiFi.disconnect(false, false);
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   WiFi.setHostname(kHostname);
   WiFi.setAutoReconnect(false);
+  WiFi.disconnect(false, false);
   usingPreferred = usePreferred;
-  WiFi.begin(usePreferred ? preferred.ssid : config.ssid,
-             usePreferred ? preferred.password : config.password);
-  joinAt = millis(); joinPending = true;
+  // STA_DISCONNECTED is asynchronous. Wait for the old link to settle before
+  // beginning the new join; a stale WL_CONNECTED must not cancel its deadline.
+  joinAt = millis(); beginPending = true; joinPending = false;
   if (Serial) Serial.printf("WIFI: joining saved %s profile; outputs RELEASED; DISARMED\n",
                             usePreferred ? "preferred" : "home");
 }
@@ -154,10 +162,18 @@ void beginWifi() { connectNetwork(hasPreferred); }
 void maintainWifi() {
   const uint32_t now = millis();
   const bool connected = WiFi.status() == WL_CONNECTED;
+  if (beginPending) {
+    if (!cn5::disconnectSettled(now - joinAt, connected)) return;
+    lastBeginStatus = WiFi.begin(usingPreferred ? preferred.ssid : config.ssid,
+                                usingPreferred ? preferred.password : config.password);
+    ++joinAttempts; joinAt = millis(); joinPending = true; beginPending = false;
+    return;
+  }
   if (connected) joinPending = false;
   if (!configured || !cn5::mayScan(connected, usingPreferred, hasPreferred, armed, otaInProgress)) return;
   if (!connected && joinPending) {
     if (static_cast<uint32_t>(now - joinAt) < kJoinTimeoutMs) return;
+    ++joinTimeouts;
     // A visible hotspot with stale credentials must not starve the home network.
     if (usingPreferred) preferredRetryAt = now + 30000;
     else homeRetryAt = now + 10000;
@@ -343,6 +359,9 @@ void setup() {
   pinMode(kRightPin, OUTPUT_OPEN_DRAIN);
   disarm();
   Serial.begin(115200);
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+    lastDisconnectReason.store(info.wifi_sta_disconnected.reason, std::memory_order_relaxed);
+  }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   const char* headers[] = {"Authorization"};
   server.collectHeaders(headers, 1);
   server.on("/status", HTTP_GET, [] { if (authorized()) respond(200, statusJson()); });
@@ -387,7 +406,7 @@ void loop() {
       else { commandOverflow = true; disarm(); }
     }
   }
-  const bool connected = configured && WiFi.status() == WL_CONNECTED;
+  const bool connected = configured && !beginPending && WiFi.status() == WL_CONNECTED;
   if (connected != wasConnected) {
     disarm();
     if (connected) {

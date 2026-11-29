@@ -17,7 +17,7 @@ parser=argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--profile',type=Path,required=True)
 parser.add_argument('--image',type=Path,required=True)
 parser.add_argument('--espota',type=Path,default=Path.home()/'.platformio/packages/framework-arduinoespressif32/tools/espota.py')
-parser.add_argument('--expected-build',default='v5.1-dual-wifi')
+parser.add_argument('--expected-build',default='v5.1.1-dual-wifi')
 args=parser.parse_args()
 profile=json.loads(args.profile.read_text())
 if not isinstance(profile.get('token'),str) or len(profile['token'])!=64 or any(c not in '0123456789abcdef' for c in profile['token']):

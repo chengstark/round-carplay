@@ -3,6 +3,10 @@
 #include <iostream>
 int main() {
   using namespace cn5;
+  // Asynchronous disconnect must not make the next join look already complete.
+  assert(!disconnectSettled(0,true));assert(!disconnectSettled(100,false));
+  assert(!disconnectSettled(150,true));assert(disconnectSettled(150,false));
+  assert(disconnectSettled(1500,true));
   // The garage router remains visible when the Pi switches to its hotspot.
   assert(chooseNetwork(true,true,true,100,0,0)==1);
   assert(chooseNetwork(true,false,true,100,0,0)==0);
