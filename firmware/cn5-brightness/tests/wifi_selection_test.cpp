@@ -7,6 +7,10 @@ int main() {
   assert(!disconnectSettled(0,true));assert(!disconnectSettled(100,false));
   assert(!disconnectSettled(150,true));assert(disconnectSettled(150,false));
   assert(disconnectSettled(1500,true));
+  // Missing/temporarily unavailable APs recover promptly; bad authentication
+  // still gives the home network a sustained recovery window.
+  assert(chooseNetwork(true,true,true,3000,0,retryDeadline(1000,false))==1);
+  assert(chooseNetwork(true,true,true,3000,0,retryDeadline(1000,true))==0);
   // The garage router remains visible when the Pi switches to its hotspot.
   assert(chooseNetwork(true,true,true,100,0,0)==1);
   assert(chooseNetwork(true,false,true,100,0,0)==0);

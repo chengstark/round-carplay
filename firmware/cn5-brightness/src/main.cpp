@@ -25,6 +25,7 @@ bool hasPreferred = false, usingPreferred = false, scanPending = false, joinPend
 bool beginPending = false;
 uint32_t scanAt = 0, joinAt = 0, homeRetryAt = 0, preferredRetryAt = 0;
 uint32_t joinAttempts = 0, joinTimeouts = 0;
+uint32_t lastJoinFailureReason = 0;
 int lastBeginStatus = WL_IDLE_STATUS;
 std::atomic<uint32_t> lastDisconnectReason{0};
 constexpr uint32_t kJoinTimeoutMs = 10000, kPreferredCheckMs = 10000, kScanRetryMs = 3000;
@@ -79,13 +80,14 @@ String statusJson() {
     "\"software_state_only\":true,\"wifi_connected\":" +
     (WiFi.status() == WL_CONNECTED ? "true" : "false") +
     ",\"ip\":\"" + WiFi.localIP().toString() +
-    "\",\"build\":\"v5.1.1-dual-wifi\",\"network_schema\":2,\"preferred_configured\":" +
+    "\",\"build\":\"v5.1.2-dual-wifi\",\"network_schema\":2,\"preferred_configured\":" +
     (hasPreferred ? "true" : "false") + ",\"network_role\":\"" +
     (usingPreferred ? "preferred" : "home") + "\",\"ssid_hex\":\"" +
     hexText(WiFi.SSID().c_str()) + "\",\"preferred_ssid_hex\":\"" +
     hexText(hasPreferred ? preferred.ssid : "") + "\",\"wifi_join_attempts\":" +
     joinAttempts + ",\"wifi_join_timeouts\":" + joinTimeouts +
     ",\"wifi_last_begin_status\":" + lastBeginStatus +
+    ",\"wifi_last_join_failure_reason\":" + lastJoinFailureReason +
     ",\"wifi_last_disconnect_reason\":" + lastDisconnectReason.load(std::memory_order_relaxed) + "}";
 }
 bool press(uint8_t pin, uint32_t duration, Transport source) {
@@ -175,7 +177,12 @@ void maintainWifi() {
     if (static_cast<uint32_t>(now - joinAt) < kJoinTimeoutMs) return;
     ++joinTimeouts;
     // A visible hotspot with stale credentials must not starve the home network.
-    if (usingPreferred) preferredRetryAt = now + 30000;
+    lastJoinFailureReason = lastDisconnectReason.load(std::memory_order_relaxed);
+    const bool authenticationFailed = WiFi.status() == WL_CONNECT_FAILED ||
+      lastJoinFailureReason == WIFI_REASON_AUTH_FAIL ||
+      lastJoinFailureReason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT ||
+      lastJoinFailureReason == WIFI_REASON_HANDSHAKE_TIMEOUT;
+    if (usingPreferred) preferredRetryAt = cn5::retryDeadline(now, authenticationFailed);
     else homeRetryAt = now + 10000;
     disarm(); WiFi.disconnect(false, false); joinPending = false;
   }

@@ -1,4 +1,4 @@
-# XIAO CN5 brightness controller — v5.1.1
+# XIAO CN5 brightness controller — v5.1.2
 
 Target: Seeed Studio XIAO ESP32C3, with the existing direct open-drain CN5 wiring.
 D4/GPIO6 controls LEFT (brighten), D5/GPIO7 controls RIGHT (dim). LOW presses;
@@ -20,7 +20,7 @@ control/OTA token. A separate NVS record holds one preferred Pi hotspot.
   prefix alone never grants access or transfers credentials.
 
 `firmware: v5` and `mode: DIRECT_OPEN_DRAIN` remain compatible with the Pi app.
-`build: v5.1.1-dual-wifi`, `network_schema: 2`, `network_role: home|preferred` and
+`build: v5.1.2-dual-wifi`, `network_schema: 2`, `network_role: home|preferred` and
 `preferred_configured` identify the new capabilities. Join-attempt/timeout counts
 and the last Wi-Fi disconnect reason are available in authenticated status. SSIDs in status are hex
 encoded to preserve arbitrary UTF-8 bytes without returning passwords.
@@ -74,7 +74,7 @@ The helper reads this Pi's hotspot password locally and sends it to the XIAO's
 authenticated `POST /wifi/preferred` endpoint. Home credentials and the control
 token stay intact. On a replacement Pi, import the private brightness profile
 and run the same enrollment command while both devices are on home Wi-Fi.
-The XIAO needs the v5.1.1 update only once. No phone pairing change is involved.
+The XIAO needs the v5.1.2 update only once. No phone pairing change is involved.
 
 Enrollment and status do not arm or press a brightness button. Check the
 app's brightness status in CarPlay mode, then Internet mode, before an observed
