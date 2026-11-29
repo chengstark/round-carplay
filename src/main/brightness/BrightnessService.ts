@@ -28,7 +28,7 @@ type ControllerState = {
 const MAX_RESPONSE_BYTES = 16_384
 const REQUEST_TIMEOUT_MS = 3_500
 const VERIFIED_CONTROLLER_TTL_MS = 15_000
-const TAP_ADJUSTMENT_MS = 1_000
+const TAP_ADJUSTMENT_MS = 2_000
 
 /**
  * Authenticated bridge to the XIAO CN5 controller. Credentials stay in the

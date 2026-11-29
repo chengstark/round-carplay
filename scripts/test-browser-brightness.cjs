@@ -79,7 +79,7 @@ test('authenticated browser brightness service', async t => {
     const service = new BrightnessService('/unused')
     const startedAt = Date.now()
     const results = await Promise.all([service.start('decrease'), service.stop()])
-    assert.ok(Date.now() - startedAt >= 1_000, 'a tap applies a one-second adjustment')
+    assert.ok(Date.now() - startedAt >= 2_000, 'a tap applies a two-second adjustment')
     assert.equal(results[1].active, null)
     assert.deepEqual(requests.map(r => r.command), [null, 'ARM', 'RIGHT_START', 'OFF'])
   })
@@ -128,7 +128,7 @@ test('authenticated browser brightness service', async t => {
     await new Promise(resolve => setImmediate(resolve))
     const immediateRelease = service.stop(true)
     await Promise.all([normalRelease, immediateRelease])
-    assert.ok(Date.now() - startedAt < 500, 'cancel bypasses the one-second tap duration')
+    assert.ok(Date.now() - startedAt < 500, 'cancel bypasses the two-second tap duration')
     assert.deepEqual(requests.map(r => r.command), ['OFF', 'OFF'])
   })
   await t.test('unexpected ARM response releases outputs without START', async () => {
