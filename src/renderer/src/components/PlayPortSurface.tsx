@@ -16,6 +16,7 @@ import NavigationTrip from './NavigationTrip'
 import { SpeedReader } from '../playport/speedReader'
 import { EMPTY_SPEED, type SpeedReading } from '../../../shared/speedOcr'
 import './PlayPortSurface.css'
+import { trace, diagnosticPageId } from '../diagnostics'
 
 export type PlayPortView = 'map' | 'media' | 'phone'
 
@@ -25,6 +26,7 @@ type Props = {
   bigmapDefaultMode?: boolean
   mapExpanded?: boolean
   carplayPaused?: boolean
+  onLiveChange?: (live: boolean) => void
   onMapAvailable?: (available: boolean) => void
   mapPinchEnabled?: boolean
   mapPinchExpanded?: boolean
@@ -42,7 +44,7 @@ function appForView(view: PlayPortView): CarPlayApp | null {
 type TouchContact = Extract<ClientMessage, { type: 'touch' }>['contacts'][number]
 
 export default function PlayPortSurface({ view, native = false, bigmapDefaultMode = true, mapExpanded = false, carplayPaused = false,
-  onMapAvailable, onSpeed, mapPinchEnabled = false, mapPinchExpanded = false, onMapPinch }: Props): React.JSX.Element {
+  onLiveChange, onMapAvailable, onSpeed, mapPinchEnabled = false, mapPinchExpanded = false, onMapPinch }: Props): React.JSX.Element {
   const visibleView = mapExpanded ? 'map' : view
   const fullCarPlay = native || !bigmapDefaultMode
   // Presentation changes must not recreate the WebSocket or either decoder.
@@ -102,6 +104,9 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
   }
   const reconnectTimer = useRef<number | null>(null)
   const [connection, setConnection] = useState<'connecting' | 'connected' | 'live' | 'offline'>('connecting')
+  useEffect(() => { onLiveChange?.(connection === 'live' && !carplayPaused) }, [connection, carplayPaused, onLiveChange])
+  useEffect(() => { trace('player.connection', { connection, paused: carplayPaused }) }, [connection, carplayPaused])
+  useEffect(() => { trace('player.presentation', { view: visibleView, fullCarPlay, mapExpanded }) }, [visibleView, fullCarPlay, mapExpanded])
   const [error, setError] = useState('')
   const [vehicle, setVehicle] = useState<VehicleUiSnapshot | null>(null)
   const navigation = useRef<NavigationViewState | undefined>(undefined)
@@ -157,11 +162,13 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
       if (stopped) return
       setConnection('connecting')
       const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
-      const next = new WebSocket(`${scheme}://${location.host}/playport`)
+      const next = new WebSocket(`${scheme}://${location.host}/playport?client=${diagnosticPageId}`)
+      trace('player.socket.opening')
       next.binaryType = 'arraybuffer'
       socket.current = next
 
       next.addEventListener('open', () => {
+        trace('player.socket.open')
         retryDelay = 500
         setConnection('connected')
         requestKeyframe()
@@ -170,6 +177,7 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
         if (typeof event.data === 'string') {
           try {
             const message = JSON.parse(event.data) as ServerMessage
+            trace('player.control', message)
             if (message.type === 'appLaunch' && message.appLaunch) appLauncher.current?.reply(message.appLaunch)
             if (message.vehicle) { navigation.current = message.vehicle.navigation; setVehicle(message.vehicle) }
             if (message.type === 'hello' || message.type === 'session') {
@@ -197,7 +205,9 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
         }
 
         const message = parseWireMessage(event.data)
-        if (!message) return
+        if (!message) { trace('player.invalid-wire', { bytes: event.data.byteLength }); return }
+        trace('player.wire', { kind: message.kind, streamType: message.streamType,
+          bytes: event.data.byteLength, keyframe: message.kind === 'video-frame' ? message.keyframe : undefined })
         switch (message.kind) {
           case 'screen-active':
             if (message.streamType === MAP_SCREEN_STREAM) mapAvailability.stream(message.active)
@@ -223,7 +233,8 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
             break
         }
       })
-      next.addEventListener('close', () => {
+      next.addEventListener('close', (event) => {
+        trace('player.socket.closed', { code: event.code, reason: event.reason, retryDelay })
         if (socket.current === next) socket.current = null
         if (stopped) return
         sessionActive.current = false
@@ -235,7 +246,7 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
         reconnectTimer.current = window.setTimeout(open, retryDelay)
         retryDelay = Math.min(5_000, retryDelay * 2)
       })
-      next.addEventListener('error', () => next.close())
+      next.addEventListener('error', () => { trace('player.socket.error'); next.close() })
     }
 
     const unlockAudio = () => void audio.unlock().catch(() => undefined)

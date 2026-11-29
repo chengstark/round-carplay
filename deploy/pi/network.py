@@ -27,6 +27,20 @@ INTERNET_MODE = Path('/etc/round-carplay/internet-mode')
 MODE_LOCK = Path('/run/lock/round-carplay-network.lock')
 
 
+def diagnostic(event, detail=None):
+    """Best-effort technical trace; stdin, credentials and command output are excluded."""
+    try:
+        config = json.loads(Path('/etc/round-carplay/recording.json').read_text())
+        if not config.get('enabled'): return
+        path = Path('/var/log/round-carplay-recordings') / ('operations-'+config['id']+'.jsonl')
+        row = {'traceId': config['id'], 'wallMs': time.time()*1000, 'monoMs': time.monotonic()*1000,
+               'boot': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
+               'source': 'network', 'event': event, 'detail': detail or {}}
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'a') as stream: stream.write(json.dumps(row)+'\n')
+    except (OSError, ValueError, KeyError): pass
+
+
 def write_private(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix='.' + path.name + '-')
@@ -167,6 +181,7 @@ def set_mode(mode):
     if mode not in ('carplay', 'internet'):
         raise ValueError('Choose CarPlay or Internet mode')
     config = prepare_car_profile()
+    diagnostic('mode.requested', {'target': mode, 'previous': config.get('mode')})
     previous = active_uuid()
     old_config = dict(config)
     if previous and previous != config['carUuid']:
@@ -190,11 +205,13 @@ def set_mode(mode):
         config['mode'] = mode
         write_private(MODE_FILE, config)
         sync_network(restart=False)
+        diagnostic('mode.activated', {'target': mode, 'uuid': target})
         PENDING_RESTART.unlink(missing_ok=True)
         return {**mode_status(), 'ok': True, 'message':
                 'CarPlay mode ready. The iPhone reconnects to the Pi’s Wi-Fi.' if mode == 'carplay' else
                 'Internet mode ready. CarPlay is paused; updates and home-network access are available.'}
     except (RuntimeError, subprocess.TimeoutExpired):
+        diagnostic('mode.rollback', {'target': mode, 'restoring': old_config.get('mode')})
         write_private(MODE_FILE, old_config)
         mode_priorities(old_config, old_config['mode'])
         restored = False
@@ -238,7 +255,15 @@ def prepare_boot():
 
 
 def run(*args, input=None, timeout=40):
-    result = subprocess.run(args, input=input, capture_output=True, text=True, timeout=timeout)
+    started = time.monotonic()
+    operation = uuidlib.uuid4().hex[:12]
+    diagnostic('command.begin', {'operation': operation, 'argv': args, 'timeout': timeout})
+    try:
+        result = subprocess.run(args, input=input, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        diagnostic('command.error', {'operation': operation, 'error': type(error).__name__, 'durationMs': (time.monotonic()-started)*1000})
+        raise
+    diagnostic('command.end', {'operation': operation, 'code': result.returncode, 'durationMs': (time.monotonic()-started)*1000})
     if result.returncode:
         raise RuntimeError('Network command failed; check network availability and password')
     return result.stdout.rstrip('\n')

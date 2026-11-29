@@ -13,8 +13,9 @@ import { PlayPortBridge } from './PlayPortBridge'
 import { BrightnessService } from '../main/brightness/BrightnessService'
 import { SpeedOcrService } from './SpeedOcrService'
 import { PiUpdateService } from './PiUpdateService'
+import { RecordingLog } from './RecordingLog'
 
-type RpcRequest = { method?: unknown; args?: unknown }
+type RpcRequest = { method?: unknown; args?: unknown; diagnosticId?: unknown }
 type RpcReply = { ok: true; value: unknown } | { ok: false; error: string }
 type RpcAcknowledge = (reply: RpcReply) => void
 
@@ -47,6 +48,7 @@ const otaUpdater = new OtaUpdateService()
 const brightness = new BrightnessService(dataDirectory)
 const speedOcr = new SpeedOcrService()
 const piUpdater = new PiUpdateService()
+const recording = new RecordingLog()
 const isPiDeployment = process.env.ROUND_CARPLAY_DEPLOYMENT === 'playport-pi'
 let brightnessOwner: string | null = null
 let brightnessTimer: ReturnType<typeof setTimeout> | null = null
@@ -67,7 +69,8 @@ const httpServer = createServer((request, response) => serveHttp(request, respon
 const playPortBridge = new PlayPortBridge(httpServer, {
   upstreamUrl: process.env.PLAYPORT_WS_URL?.trim(),
   allowSelfSignedCertificate: process.env.PLAYPORT_ALLOW_SELF_SIGNED === '1',
-  allowOrigin: isLocalOrigin
+  allowOrigin: isLocalOrigin,
+  recordingEnabled: () => recording.enabled(), record: (event, detail) => recording.record('bridge', event, detail)
 })
 io = new Server(httpServer, {
   serveClient: false,
@@ -77,7 +80,9 @@ io = new Server(httpServer, {
 })
 
 io.on('connection', (socket) => {
-  socket.on('disconnect', () => {
+  recording.record('rpc', 'socket.connected', { socketId: socket.id })
+  socket.on('disconnect', (reason) => {
+    recording.record('rpc', 'socket.disconnected', { socketId: socket.id, reason })
     if (brightnessOwner === socket.id) void releaseBrightness(socket.id, true)
   })
   socket.emit('settings', configStore.get())
@@ -86,9 +91,18 @@ io.on('connection', (socket) => {
   socket.on('getSettings', () => socket.emit('settings', configStore.get()))
   socket.on('saveSettings', (settings) => saveSettings(settings))
   socket.on('rpc', (request: RpcRequest, acknowledge: RpcAcknowledge) => {
+    const started = Date.now()
+    const id = typeof request.diagnosticId === 'string' ? request.diagnosticId.slice(0, 96) : null
+    const context = { id, socketId: socket.id, method: request.method }
+    recording.record('rpc', 'request', { ...context, mode: request.method === 'network.setWifiMode' && Array.isArray(request.args) ? request.args[0] : undefined })
     void handleRpc(socket, request)
-      .then((value) => acknowledge({ ok: true, value }))
+      .then((value) => {
+        recording.refreshSecrets()
+        recording.record('rpc', 'reply', { ...context, durationMs: Date.now() - started, resultKeys: value && typeof value === 'object' ? Object.keys(value) : [] })
+        acknowledge({ ok: true, value })
+      })
       .catch((error) => {
+        recording.record('rpc', 'error', { ...context, durationMs: Date.now() - started, error })
         console.error('[Backend] RPC failed', request.method, error)
         acknowledge({ ok: false, error: errorMessage(error) })
       })
@@ -146,8 +160,10 @@ async function handleRpc(socket: Socket, request: RpcRequest): Promise<unknown> 
         socketEvents.send('system-update-status', status)
       )
     case 'update.reboot':
+      await recording.flush()
       return power.reboot()
     case 'update.powerOff':
+      await recording.flush()
       return power.powerOff()
     default:
       throw new Error('Unknown RPC method')
@@ -218,7 +234,15 @@ function serveHttp(request: IncomingMessage, response: ServerResponse): void {
     })
     return
   }
+  if (url.pathname === '/api/recording' && request.method === 'GET') {
+    if (!isLocalOrigin(request.headers.origin)) { response.writeHead(403).end(); return }
+    let capture: unknown = null
+    try { capture = JSON.parse(readFileSync(process.env.ROUND_CARPLAY_RECORDING_STATUS || '/run/round-carplay-recording.json', 'utf8')) } catch {}
+    response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify({ ...recording.status() as object, capture }))
+    return
+  }
   if (url.pathname === '/diagnostics' && request.method === 'POST') {
+    if (!isLocalOrigin(request.headers.origin)) { response.writeHead(403).end(); return }
     receiveBrowserDiagnostic(request, response)
     return
   }
@@ -276,14 +300,18 @@ function receiveBrowserDiagnostic(request: IncomingMessage, response: ServerResp
   let body = ''
   request.setEncoding('utf8')
   request.on('data', (chunk: string) => {
-    if (body.length <= 16_384) body += chunk
+    if (body.length <= 131_072) body += chunk
   })
   request.on('end', () => {
     try {
-      const diagnostic = JSON.parse(body) as { event?: unknown; detail?: unknown }
-      const event = String(diagnostic.event ?? 'unknown').slice(0, 120)
-      const detail = JSON.stringify(diagnostic.detail ?? {}).slice(0, 4_000)
-      console.log(`[BrowserDiagnostics] ${event} ${detail}`)
+      if (body.length > 131_072) { response.writeHead(413).end(); return }
+      const payload = JSON.parse(body)
+      const events = Array.isArray(payload.events) ? payload.events.slice(0, 256) : [payload]
+      for (const diagnostic of events) {
+        const event = String(diagnostic.event ?? 'unknown').slice(0, 120)
+        recording.browser(event, { ...diagnostic.detail, clientWallMs: diagnostic.wallMs,
+          clientPerformanceMs: diagnostic.performanceMs, pageId: diagnostic.pageId, clientEventId: diagnostic.clientEventId })
+      }
     } catch {
       console.warn('[BrowserDiagnostics] Invalid diagnostic payload')
     }

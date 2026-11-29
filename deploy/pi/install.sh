@@ -43,7 +43,7 @@ if [[ "$PREBUILT_BRIDGE" == 0 ]]; then
 fi
 sudo -v
 if [[ "${1:-}" == --offline ]]; then
-  for command in cage chromium node java nmcli python3 tesseract curl rfkill iw; do
+  for command in cage chromium node java nmcli python3 tesseract curl rfkill iw grim btmon tcpdump; do
     command -v "$command" >/dev/null || { echo "Missing runtime: $command; install online first." >&2; exit 1; }
   done
 else
@@ -51,7 +51,7 @@ else
   sudo apt-get install --yes --no-install-recommends \
     cage chromium nodejs openjdk-21-jre-headless bluez \
     python3 python3-dbus python3-gi tesseract-ocr tesseract-ocr-eng network-manager dbus-user-session \
-    libpam-systemd curl rfkill iw dnsmasq-base avahi-daemon libnss-mdns "${BUILD_PACKAGES[@]}"
+    libpam-systemd curl rfkill iw grim tcpdump dnsmasq-base avahi-daemon libnss-mdns "${BUILD_PACKAGES[@]}"
 fi
 node -e 'if(Number(process.versions.node.split(".")[0])<20)process.exit(1)'
 java -version
@@ -126,6 +126,10 @@ done
 printf '%s\n' "$KIOSK_USER" | sudo tee /etc/round-carplay/pi-user >/dev/null
 sudo install -d -m 0755 /usr/local/lib/round-carplay /etc/NetworkManager/dispatcher.d
 sudo install -m 0755 "$RELEASE/deploy/network.py" /usr/local/sbin/round-carplay-network
+sudo install -m 0755 "$RELEASE/deploy/recording.py" /usr/local/sbin/round-carplay-recording
+sudo install -m 0644 "$RELEASE/deploy/recording-replay.html" /usr/local/lib/round-carplay/recording-replay.html
+sudo install -m 0644 "$RELEASE/deploy/round-carplay-recording.service" /etc/systemd/system/round-carplay-recording.service
+if [[ -f /etc/round-carplay/recording.json ]]; then sudo systemctl enable round-carplay-recording.service; fi
 sudo install -m 0644 "$RELEASE/deploy/round-carplay-network-prepare.service" /etc/systemd/system/round-carplay-network-prepare.service
 sudo systemctl enable round-carplay-network-prepare.service
 sudo install -m 0755 "$RELEASE/deploy/update.py" /usr/local/sbin/round-carplay-update

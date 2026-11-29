@@ -1,0 +1,18 @@
+[Unit]
+Description=Round CarPlay persistent connection and display recorder
+After=systemd-journald.service
+Wants=systemd-journald.service
+ConditionPathExists=/etc/round-carplay/recording.json
+
+[Service]
+Type=exec
+ExecStart=/usr/local/sbin/round-carplay-recording record
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=35
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

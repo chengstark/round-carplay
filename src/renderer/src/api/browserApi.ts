@@ -1,6 +1,7 @@
 import { io, type Socket } from 'socket.io-client'
 import type { RuntimeKind } from '../../../main/runtime/RuntimeSwitchService'
 import type { CarplayApi } from '../../../shared/carplayApiTypes'
+import { trace, startDiagnostics } from '../diagnostics'
 
 type RpcReply = { ok: true; value: unknown } | { ok: false; error: string }
 type Listener = (...args: any[]) => void
@@ -8,6 +9,7 @@ type Listener = (...args: any[]) => void
 if (!window.carplay) installBrowserApi()
 
 function installBrowserApi(): void {
+  startDiagnostics()
   const socket = io(window.location.origin, {
     transports: ['websocket'],
     reconnection: true,
@@ -15,6 +17,9 @@ function installBrowserApi(): void {
     reconnectionDelay: 500,
     reconnectionDelayMax: 3_000
   })
+  socket.on('connect', () => trace('rpc.socket.connected', { socketId: socket.id }))
+  socket.on('disconnect', reason => trace('rpc.socket.disconnected', { reason }))
+  socket.on('connect_error', error => trace('rpc.socket.error', { message: error.message }))
 
   const usbHandlers = new Set<Listener>()
   const usbQueue: unknown[] = []
@@ -116,10 +121,17 @@ function rpcWithTimeout<T>(
   method: string,
   ...args: unknown[]
 ): Promise<T> {
+  const diagnosticId = crypto.randomUUID()
+  const started = performance.now()
+  trace('rpc.request', { id: diagnosticId, method, mode: method === 'network.setWifiMode' ? args[0] : undefined })
   return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(() => reject(new Error(`${method} timed out`)), timeout)
-    socket.emit('rpc', { method, args }, (reply: RpcReply) => {
+    const timer = window.setTimeout(() => {
+      trace('rpc.timeout', { id: diagnosticId, method, durationMs: performance.now() - started })
+      reject(new Error(`${method} timed out`))
+    }, timeout)
+    socket.emit('rpc', { method, args, diagnosticId }, (reply: RpcReply) => {
       window.clearTimeout(timer)
+      trace('rpc.reply', { id: diagnosticId, method, ok: reply?.ok, error: reply?.ok ? undefined : reply?.error, durationMs: performance.now() - started })
       if (reply?.ok) resolve(reply.value as T)
       else reject(new Error(reply?.error || `${method} failed`))
     })

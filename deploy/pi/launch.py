@@ -15,6 +15,7 @@ from device_name import device_name
 ROOT = Path.home() / '.local/share/round-carplay-pi'
 CONFIG = Path.home() / '.config/round-carplay-deploy/settings.json'
 NETWORK_FILE = Path('/etc/round-carplay/network.json')
+RECORDING_CONFIG = Path('/etc/round-carplay/recording.json')
 BLUETOOTH_AUDIO_CONFIG = Path.home() / '.config/wireplumber/wireplumber.conf.d/55-round-carplay-no-audio.conf'
 
 
@@ -113,6 +114,10 @@ def main():
         env['PLAYPORT_OUTBOUND_HOLD_FILE'] = str(ROOT / 'state/phone-connect-hold')
         # Limit heap on the 1GB Pi; these are initial budgets, not Pi benchmarks.
         env.setdefault('JAVA_OPTS', '-Xms32m -Xmx256m -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:TieredStopAtLevel=1')
+        try: recording = json.loads(RECORDING_CONFIG.read_text()).get('enabled') is True
+        except (OSError, ValueError): recording = False
+        if recording:
+            env['JAVA_OPTS'] += ' -Dorg.slf4j.simpleLogger.defaultLogLevel=debug -Dorg.slf4j.simpleLogger.showDateTime=true -Dorg.slf4j.simpleLogger.dateTimeFormat=yyyy-MM-dd_HH:mm:ss.SSS'
         # An old saved PlayPort config may omit its passphrase. A fresh ephemeral
         # config is written from our private settings on every start; identity,
         # pairing keys and TLS stay in the persistent state directory.

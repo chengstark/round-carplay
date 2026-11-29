@@ -64,6 +64,13 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
   const [modeChanging, setModeChanging] = useState(false)
   const [pendingMode, setPendingMode] = useState<WifiMode | null>(null)
   const [modeMessage, setModeMessage] = useState('')
+  const [recording, setRecording] = useState<{ enabled: boolean; capture?: { running?: boolean; events?: number; frames?: number; updatedMs?: number } } | null>(null)
+  useEffect(() => {
+    let mounted = true
+    const poll = () => { void fetch('/api/recording').then(r => r.json()).then(value => { if (mounted) setRecording(value) }).catch(() => undefined) }
+    poll(); const timer = window.setInterval(poll, 2000)
+    return () => { mounted = false; window.clearInterval(timer) }
+  }, [])
   useEffect(() => {
     if (page !== 'developer' || modeChanging) return
     let active = true
@@ -276,6 +283,7 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
         </>}
 
         {page === 'developer' && <>
+          {recording?.enabled && <p className="settings-note" role="status">{recording.capture?.running && Date.now()-(recording.capture.updatedMs || 0)<10000 ? 'Diagnostics recording' : 'Recorder waiting or restarting'} · {recording.capture?.events ?? 0} events · {recording.capture?.frames ?? 0} screen frames</p>}
           <button type="button" className="settings-action settings-secondary" role="switch" aria-checked={developer.enabled}
             onClick={() => changeDeveloper({ ...developer, enabled: !developer.enabled })}>
             Enable developer controls: {developer.enabled ? 'On' : 'Off'}

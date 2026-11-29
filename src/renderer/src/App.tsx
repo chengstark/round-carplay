@@ -30,6 +30,7 @@ export default function App(): React.JSX.Element {
   const [mapDisplayOverride, setMapDisplayOverride] = useState<'map' | 'carplay' | null>(null)
   const [ocrSpeed, setOcrSpeed] = useState<SpeedReading>({ ...EMPTY_SPEED })
   const [carplayPaused, setCarplayPaused] = useState(false)
+  const [carplayLive, setCarplayLive] = useState(false)
 
   useEffect(() => {
     let active = true
@@ -93,12 +94,12 @@ export default function App(): React.JSX.Element {
         data-display-mode={presentedBigmapMode ? 'bigmap-default-mode' : 'normal-carplay'}
         data-map-preview={mapDisplayOverride ?? 'default'} data-map-feed-available={mapAvailable}>
         <PlayPortSurface view={view} mapExpanded={mapDisplayOverride === 'map'}
-          carplayPaused={carplayPaused}
+          carplayPaused={carplayPaused} onLiveChange={setCarplayLive}
           bigmapDefaultMode={presentedBigmapMode} onSpeed={setOcrSpeed} onMapAvailable={mapAvailabilityChanged}
           mapPinchEnabled={mapAvailable && !settingsOpen && !cameraVisible && !clockOpen}
           mapPinchExpanded={mapExpanded} onMapPinch={changeMapPresentation} />
 
-        {presentedBigmapMode && !settingsOpen && !cameraVisible && !clockOpen && (
+        {(presentedBigmapMode || !carplayLive || carplayPaused) && !settingsOpen && !cameraVisible && !clockOpen && (
           <header className="top-hud" aria-label="Time and speed">
             <time>{time.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time>
             <span className="top-hud-divider" aria-hidden="true" />

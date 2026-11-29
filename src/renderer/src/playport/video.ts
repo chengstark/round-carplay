@@ -5,6 +5,7 @@ import {
   type VideoConfigMessage,
   type VideoFrameMessage
 } from './protocol'
+import { trace } from '../diagnostics'
 
 /** Low-latency WebCodecs renderer for one PlayPort CarPlay screen stream. */
 export class PlayPortVideo {
@@ -21,6 +22,7 @@ export class PlayPortVideo {
   private recoveryDelayMs = 250
   private softwareFallback = false
   private generation = 0
+  private streamType = 0
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -31,6 +33,8 @@ export class PlayPortVideo {
   ) {}
 
   configure(message: VideoConfigMessage): void {
+    this.streamType = message.streamType
+    trace('video.configure', { stream: this.streamType, codec: message.codec, width: message.width, height: message.height, codecBytes: message.codecData.length })
     const previous = this.currentConfig
     if (previous &&
         previous.codec === message.codec && previous.width === message.width && previous.height === message.height &&
@@ -76,6 +80,7 @@ export class PlayPortVideo {
         ...(this.usesDescription ? { description: message.codecData } : {})
       }
       decoder.configure(configuration)
+      trace('video.decoder.ready', { stream: this.streamType, generation, codec: configuration.codec, acceleration: configuration.hardwareAcceleration })
       this.decoderConfig = configuration
       this.configured = true
       this.waitingForKeyframe = true
@@ -88,7 +93,7 @@ export class PlayPortVideo {
   }
 
   push(message: VideoFrameMessage): void {
-    if (!this.decoder || !this.configured) return
+    if (!this.decoder || !this.configured) { trace('video.frame.dropped', { stream: message.streamType, reason: 'unconfigured', bytes: message.data.length }); return }
     if (this.decoder.state !== 'configured') {
       this.recover(new Error('Video decoder stopped.'), true)
       return
@@ -96,6 +101,7 @@ export class PlayPortVideo {
     // A slow Pi decoder must not retain an ever-growing history of frames.
     // Reset the H.264 reference chain and resume only at a fresh keyframe.
     if (this.decoder.decodeQueueSize >= 6 && this.decoderConfig) {
+      trace('video.queue.reset', { stream: this.streamType, size: this.decoder.decodeQueueSize })
       try {
         this.decoder.reset()
         this.decoder.configure(this.decoderConfig)
@@ -106,6 +112,7 @@ export class PlayPortVideo {
       }
     }
     if (this.waitingForKeyframe && !message.keyframe) {
+      trace('video.frame.dropped', { stream: this.streamType, reason: 'waiting-for-keyframe', bytes: message.data.length })
       this.requestRecoveryKeyframe()
       return
     }
@@ -119,6 +126,8 @@ export class PlayPortVideo {
         timestamp: this.timestampUs,
         data
       }))
+      trace('video.frame.submitted', { stream: this.streamType, timestampUs: this.timestampUs, keyframe: message.keyframe,
+        bytes: data.length, queueSize: this.decoder.decodeQueueSize, generation: this.generation })
     } catch (error) {
       this.recover(error, false)
     }
@@ -128,6 +137,7 @@ export class PlayPortVideo {
     const now = performance.now()
     if (now - this.lastKeyframeRequest > 1_000) {
       this.lastKeyframeRequest = now
+      trace('video.keyframe.request', { stream: this.streamType })
       this.requestKeyframe()
     }
   }
@@ -135,6 +145,7 @@ export class PlayPortVideo {
   private recover(error: unknown, fallback: boolean): void {
     if (!this.currentConfig || this.recoveryTimer !== null) return
     this.onError(error instanceof Error ? error.message : String(error))
+    trace('video.decoder.recovery', { stream: this.streamType, error: String(error), fallback, generation: this.generation, retryDelay: this.recoveryDelayMs })
     this.softwareFallback ||= fallback
     this.configured = false
     this.waitingForKeyframe = true
@@ -155,6 +166,7 @@ export class PlayPortVideo {
   }
 
   close(): void {
+    trace('video.decoder.closed', { stream: this.streamType, generation: this.generation })
     ++this.generation
     if (this.recoveryTimer !== null) clearTimeout(this.recoveryTimer)
     this.recoveryTimer = null
@@ -193,6 +205,7 @@ export class PlayPortVideo {
   }
 
   private draw(frame: VideoFrame): void {
+    const started = performance.now()
     try {
       // Resample the full frame at the canvas's displayed pixel size. Keeping
       // a 512px backing store leaves all enlargement to the CSS compositor.
@@ -209,6 +222,8 @@ export class PlayPortVideo {
         context.imageSmoothingEnabled = true
         context.imageSmoothingQuality = 'high'
         context.drawImage(frame, 0, 0, width, height)
+        trace('video.frame.drawn', { stream: this.streamType, timestampUs: frame.timestamp, width, height,
+          durationMs: performance.now() - started, generation: this.generation })
         this.recoveryDelayMs = 250
       } else {
         this.onError('Video canvas is unavailable.')

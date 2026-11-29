@@ -16,7 +16,7 @@ function load(relative, dependencies = {}) {
   return m.exports
 }
 const protocol = load('../src/renderer/src/playport/protocol.ts')
-const { PlayPortVideo } = load('../src/renderer/src/playport/video.ts', { './protocol': protocol })
+const { PlayPortVideo } = load('../src/renderer/src/playport/video.ts', { './protocol': protocol, '../diagnostics': { trace() {} } })
 
 test('slow decoding stays bounded and waits for a new H.264 reference frame after reset', t => {
   const previousDecoder = global.VideoDecoder, previousChunk = global.EncodedVideoChunk

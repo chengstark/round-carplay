@@ -25,6 +25,7 @@ class LaunchTests(unittest.TestCase):
         self.config.write_text(json.dumps({'ssid': 'network with spaces', 'password': 'private-test-secret',
                                           'phone': '00:11:22:33:44:55', 'token': 't' * 64}))
         for name, value in [('ROOT', self.root), ('CONFIG', self.config),
+                            ('RECORDING_CONFIG', root / 'recording.json'),
                             ('BLUETOOTH_AUDIO_CONFIG', root / 'wireplumber/no-audio.conf')]:
             mock = patch.object(launch, name, value)
             mock.start()
@@ -61,6 +62,19 @@ class LaunchTests(unittest.TestCase):
         self.assertIn('monitor.bluez = disabled', launch.BLUETOOTH_AUDIO_CONFIG.read_text())
         run.assert_called_once()
         self.assertEqual(run.call_args.args[0], ['systemctl', '--user', 'try-restart', 'wireplumber.service'])
+
+    def test_recording_enables_iap_debug_without_changing_phone_or_wifi_configuration(self):
+        launch.RECORDING_CONFIG.write_text('{"enabled":true}')
+        (self.root / 'current/playport').mkdir(parents=True)
+        with patch('sys.argv', ['launch.py','host']), patch.object(launch,'lan_address',return_value='10.42.0.1'), \
+             patch.object(launch,'wifi_channel',return_value='6'), patch.object(launch.os,'chdir'), \
+             patch.object(launch.os,'execvpe') as execute, patch.object(launch.subprocess,'Popen'), \
+             patch.object(launch,'configure_display_only_audio'), patch.dict(os.environ,{},clear=True):
+            launch.main()
+        _,args,env=execute.call_args.args
+        self.assertIn('-Dorg.slf4j.simpleLogger.defaultLogLevel=debug',env['JAVA_OPTS'])
+        self.assertEqual(args[args.index('--bt-address')+1],'00:11:22:33:44:55')
+        self.assertIn('--no-audio',args)
 
     def test_backend_uses_local_authenticated_bridge_and_bundle_update_path(self):
         with patch('sys.argv', ['launch.py', 'backend']), patch.object(launch.os, 'execvpe') as execute:
