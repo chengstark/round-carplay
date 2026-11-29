@@ -86,6 +86,7 @@ class WifiModeTests(unittest.TestCase):
         self.fail_car = False
         for name, value in [('MODE_FILE', self.mode), ('NETWORK_FILE', self.metadata),
                             ('CAR_PROFILE', self.profile), ('USER_FILE', self.user),
+                            ('MODE_LOCK', root / 'mode.lock'),
                             ('INTERNET_MODE', root / 'internet-mode'),
                             ('PENDING_RESTART', root / 'pending')]:
             patcher = patch.object(network, name, value)
@@ -193,6 +194,16 @@ class WifiModeTests(unittest.TestCase):
     def test_invalid_mode_is_rejected_before_any_network_commands(self):
         with self.assertRaises(ValueError): network.set_mode('something-else')
         self.assertEqual(self.commands, [])
+
+    def test_status_distinguishes_an_activated_network_from_an_unfinished_switch(self):
+        network.set_mode('carplay')
+        self.assertFalse(network.mode_status()['switching'])
+        with network.MODE_LOCK.open('w') as lock:
+            network.fcntl.flock(lock, network.fcntl.LOCK_EX)
+            status = network.mode_status()
+            self.assertTrue(status['connected'])
+            self.assertTrue(status['switching'])
+        self.assertFalse(network.mode_status()['switching'])
 
     def test_boot_restores_selected_role_before_clearing_the_old_phone_link(self):
         network.set_mode('carplay')

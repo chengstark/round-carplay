@@ -4,6 +4,7 @@ import type { IpAddress, WifiNetwork, WifiMode, WifiModeStatus } from '../../../
 import type { SystemUpdateStatus } from '../../../main/update/SystemUpdateService'
 import './SystemMenu.css'
 import { readDeveloperControls, saveDeveloperControls } from '../developerControls'
+import { switchWifiModeConfirmed } from '../wifiModeSwitch'
 
 type Page = 'home' | 'wifi' | 'gps' | 'system' | 'developer'
 type Props = {
@@ -74,7 +75,7 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
       : 'Joining internet Wi-Fi… CarPlay will stop. Please wait.')
     window.requestAnimationFrame(() => modeStatus.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
     try {
-      const result = await window.carplay.network.setWifiMode(mode)
+      const result = await switchWifiModeConfirmed(window.carplay.network, mode)
       setWifiMode(result)
       setModeMessage(result.message || (result.ok ? 'Wi-Fi mode changed.' : 'Could not change Wi-Fi mode.'))
       if (result.ipAddresses) setAddresses(result.ipAddresses)

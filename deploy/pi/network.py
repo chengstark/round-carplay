@@ -24,6 +24,7 @@ MODE_FILE = Path('/etc/round-carplay/wifi-mode.json')
 CAR_PROFILE = Path('/etc/NetworkManager/system-connections/round-carplay-car.nmconnection')
 CAR_ADDRESS = '10.42.0.1'
 INTERNET_MODE = Path('/etc/round-carplay/internet-mode')
+MODE_LOCK = Path('/run/lock/round-carplay-network.lock')
 
 
 def write_private(path, data):
@@ -104,8 +105,15 @@ def mode_status():
     config = mode_config()
     current = active_uuid()
     target = config.get('carUuid') if config['mode'] == 'carplay' else config.get('internetUuid')
+    with MODE_LOCK.open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            switching = False
+        except BlockingIOError:
+            switching = True
     return {'available': True, 'mode': config['mode'],
             'connected': bool(current and (current == target if target else True)),
+            'switching': switching,
             'carSsid': config.get('carSsid', ''), 'internetSsid': config.get('internetSsid', ''),
             'ipAddresses': addresses()}
 
@@ -431,7 +439,7 @@ def main():
     if command == 'status':
         print(json.dumps(mode_status()))
         return
-    with open('/run/lock/round-carplay-network.lock', 'w') as lock:
+    with MODE_LOCK.open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if command == 'connect':
             request = json.loads(sys.stdin.read(4097))

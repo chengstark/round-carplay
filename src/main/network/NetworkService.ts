@@ -39,6 +39,7 @@ export type WifiModeStatus = {
   available: boolean
   mode: WifiMode
   connected: boolean
+  switching?: boolean
   carSsid?: string
   internetSsid?: string
   message?: string
