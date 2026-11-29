@@ -173,6 +173,7 @@ def apply_host_policy():
         PENDING_RESTART.unlink(missing_ok=True)
     else:
         INTERNET_MODE.unlink(missing_ok=True)
+        ensure_bluetooth_connectable()
     run('systemctl', '--no-block', 'stop' if mode == 'internet' else 'start',
         'round-carplay-playport.service', timeout=10)
 
@@ -252,6 +253,33 @@ def prepare_boot():
         recover_network()
         if mode_config()['mode'] == 'carplay':
             disconnect_phone_transport()
+            ensure_bluetooth_connectable()
+
+
+def ensure_bluetooth_connectable():
+    """Allow the saved phone to initiate a link without opening new pairing."""
+    try:
+        import dbus
+        bus = dbus.SystemBus()
+        manager = dbus.Interface(bus.get_object('org.bluez', '/'), 'org.freedesktop.DBus.ObjectManager')
+        for path, interfaces in manager.GetManagedObjects(timeout=3).items():
+            adapter = interfaces.get('org.bluez.Adapter1', {})
+            if not adapter.get('Powered'): continue
+            if 'Connectable' not in adapter: break
+            if not adapter['Connectable']:
+                props = dbus.Interface(bus.get_object('org.bluez', path), 'org.freedesktop.DBus.Properties')
+                props.Set('org.bluez.Adapter1', 'Connectable', True, timeout=3)
+                diagnostic('bluetooth.connectable', {'adapter': str(path)})
+            return True
+    except Exception:
+        pass  # Older BlueZ does not expose Adapter1.Connectable over D-Bus.
+    try:
+        run('btmgmt', '--index', '0', 'connectable', 'on', timeout=5)
+        diagnostic('bluetooth.connectable', {'adapter': 'hci0', 'via': 'management'})
+        return True
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        print('Bluetooth incoming connection setting unavailable; outbound retries remain enabled.', flush=True)
+        return False
 
 
 def run(*args, input=None, timeout=40):

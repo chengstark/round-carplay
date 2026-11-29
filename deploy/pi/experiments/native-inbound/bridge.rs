@@ -11,7 +11,9 @@ use crate::{log, open_adapter, require_powered};
 const IAP2: Uuid = Uuid::from_u128(0x00000000_deca_fade_deca_deafdecacafe);
 const ACCESSORY_IAP2: Uuid = Uuid::from_u128(0x00000000_deca_fade_deca_deafdecacaff);
 const CARPLAY_ACCESSORY: Uuid = Uuid::from_u128(0xec884348_cd41_40a2_9727_575d50bf1fd3);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+// The controller's BR/EDR page timeout is about five seconds. Bound a failed
+// attempt before BlueZ's LE fallback leaves ConnectProfile busy for ~45s.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 
 fn accessory_record(service: Uuid, channel: u16, name: &str) -> String {
     format!(r#"<?xml version="1.0" encoding="UTF-8" ?>
@@ -124,6 +126,24 @@ async fn accept_phone(handle: &mut ProfileHandle, address: Address) -> Result<St
     Err("iAP2 profile closed".into())
 }
 
+pub fn should_cancel_pending(connected: Option<bool>, enrollment_held: bool) -> bool {
+    connected == Some(false) && !enrollment_held
+}
+
+/// NewConnection is the transport-ready signal. Do not wait for a separate
+/// ConnectProfile method reply before delivering an already accepted stream.
+pub async fn accept_with_driver<T>(
+    driver: impl Future<Output = ()>,
+    incoming: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::pin!(driver, incoming);
+    tokio::select! {
+        biased;
+        opened = &mut incoming => opened,
+        _ = &mut driver => Err("Bluetooth connection driver stopped".into()),
+    }
+}
+
 async fn connect(
     session: &Session,
     device: &Device,
@@ -164,38 +184,40 @@ async fn connect(
         .await
         .map_err(|e| format!("cannot register the iAP2 profile: {e}"))?;
 
-    // BlueZ needs the request accepted while connect_profile is still running.
-    let opened = async {
-        let outbound = async {
+    // Keep all three listeners alive independently of outbound retries.
+    let outbound = async {
             loop {
                 if outbound_held() || !device.is_paired().await.unwrap_or(false) {
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     continue;
                 }
-                let attempt = tokio::time::timeout(CONNECT_TIMEOUT, async {
-                    let (_, stream) = tokio::try_join!(
-                        async { device.connect_profile(&IAP2).await.map_err(|e| e.to_string()) },
-                        accept_phone(&mut handle, address),
-                    )?;
-                    Ok::<_, String>(stream)
-                }).await;
+                let attempt = tokio::time::timeout(CONNECT_TIMEOUT, device.connect_profile(&IAP2)).await;
                 match attempt {
-                    Ok(Ok(stream)) => return Ok(stream),
-                    Ok(Err(error)) if error == "iAP2 profile closed" => return Err(error),
+                    Ok(Ok(())) => log("outbound iAP2 request completed; awaiting accepted transport"),
                     Ok(Err(error)) => log(&format!("outbound iAP2 unavailable: {error}; listeners remain available")),
-                    Err(_) => log("outbound iAP2 timed out; listeners remain available"),
+                    Err(_) => {
+                        log("outbound iAP2 timed out; listeners remain available");
+                        if should_cancel_pending(device.is_connected().await.ok(), outbound_held()) {
+                            // Dropping a D-Bus future does not cancel BlueZ's
+                            // pending connection. Disconnect cancels that call;
+                            // never use it when a live link or enrollment exists.
+                            match tokio::time::timeout(Duration::from_secs(3), device.disconnect()).await {
+                                Ok(Ok(())) => log("cancelled stalled unconnected Bluetooth attempt; retrying"),
+                                Ok(Err(error)) => log(&format!("pending Bluetooth cancellation unavailable: {error}")),
+                                Err(_) => log("pending Bluetooth cancellation timed out"),
+                            }
+                        }
+                    },
                 }
-                // The connect attempt already waits up to 30 seconds. Do not
-                // add another 20-second idle gap before a saved-phone retry.
                 for _ in 0..2 {
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     if outbound_held() { break; }
                 }
             }
-        };
-        tokio::pin!(outbound);
+    };
+    let incoming_stream = async {
         tokio::select! {
-            opened = &mut outbound => opened,
+            opened = accept_phone(&mut handle, address) => opened,
             opened = accept_phone(&mut incoming, address) => {
                 if opened.is_ok() { log("configured phone initiated accessory iAP2 connection"); }
                 opened
@@ -205,8 +227,8 @@ async fn connect(
                 opened
             }
         }
-    }
-    .await
+    };
+    let opened = accept_with_driver(outbound, incoming_stream).await
     .map_err(|e| format!("RFCOMM open failed: {e}"))?;
     Ok((vec![handle, incoming, carplay], opened))
 }
@@ -255,6 +277,28 @@ mod tests {
 
     const MARKER: [u8; 6] = [0xff, 0x55, 0x02, 0x00, 0xee, 0x10];
     const LIMIT: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn cancellation_never_tears_down_live_unknown_or_enrolling_links() {
+        assert!(should_cancel_pending(Some(false), false));
+        assert!(!should_cancel_pending(Some(true), false));
+        assert!(!should_cancel_pending(None, false));
+        assert!(!should_cancel_pending(Some(false), true));
+    }
+
+    #[tokio::test]
+    async fn accepted_transport_does_not_wait_for_connect_method_reply() {
+        let driver = std::future::pending::<()>();
+        let incoming = async { sleep(Duration::from_millis(20)).await; Ok(7) };
+        assert_eq!(timeout(LIMIT, accept_with_driver(driver, incoming)).await.unwrap(), Ok(7));
+    }
+
+    #[tokio::test]
+    async fn connection_driver_can_retry_without_recreating_listener() {
+        let driver = async { loop { sleep(Duration::from_millis(5)).await; } };
+        let incoming = async { sleep(Duration::from_millis(35)).await; Ok(8) };
+        assert_eq!(timeout(LIMIT, accept_with_driver(driver, incoming)).await.unwrap(), Ok(8));
+    }
 
     #[test]
     fn accessory_sdp_record_has_matching_channel_and_language_base() {

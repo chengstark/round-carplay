@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 spec = importlib.util.spec_from_file_location('network', Path(__file__).with_name('network.py'))
 network = importlib.util.module_from_spec(spec)
@@ -12,6 +12,23 @@ spec.loader.exec_module(network)
 
 
 class NetworkRestartTests(unittest.TestCase):
+    def test_saved_phone_can_initiate_without_reopening_pairing_or_discovery(self):
+        manager, props, bus = MagicMock(), MagicMock(), MagicMock()
+        manager.GetManagedObjects.return_value={'/org/bluez/hci0':{'org.bluez.Adapter1':{
+            'Powered':True,'Connectable':False,'Discoverable':False,'Pairable':False}}}
+        bus.get_object.side_effect=lambda _name,path:path
+        module=SimpleNamespace(SystemBus=lambda:bus,Interface=lambda path,_iface:manager if path=='/' else props)
+        with patch.dict('sys.modules',{'dbus':module}),patch.object(network,'diagnostic'):
+            self.assertTrue(network.ensure_bluetooth_connectable())
+        props.Set.assert_called_once_with('org.bluez.Adapter1','Connectable',True,timeout=3)
+
+    def test_existing_connectability_is_not_rewritten(self):
+        manager, props, bus = MagicMock(), MagicMock(), MagicMock()
+        manager.GetManagedObjects.return_value={'/org/bluez/hci0':{'org.bluez.Adapter1':{'Powered':True,'Connectable':True}}}
+        bus.get_object.side_effect=lambda _name,path:path
+        module=SimpleNamespace(SystemBus=lambda:bus,Interface=lambda path,_iface:manager if path=='/' else props)
+        with patch.dict('sys.modules',{'dbus':module}):self.assertTrue(network.ensure_bluetooth_connectable())
+        props.Set.assert_not_called()
     def test_unavailable_or_incomplete_status_defers_restart(self):
         with patch.object(network.urllib.request, 'urlopen', side_effect=OSError('starting')):
             self.assertTrue(network.carplay_active())
@@ -92,6 +109,7 @@ class WifiModeTests(unittest.TestCase):
             patcher = patch.object(network, name, value)
             patcher.start(); self.addCleanup(patcher.stop)
         for target, kwargs in [
+            ('ensure_bluetooth_connectable', {'return_value': True}),
             ('active_uuid', {'side_effect': lambda: self.current}),
             ('car_ssid', {'return_value': 'clock-aabbcc'}),
             ('nm', {'side_effect': self.nm}),
