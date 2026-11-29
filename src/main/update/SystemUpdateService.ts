@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { chmod, copyFile, readdir, rename, stat, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -53,24 +53,7 @@ export class SystemUpdateService {
     action: 'reboot' | 'poweroff',
     label: string
   ): Promise<SystemPowerResult> {
-    if (process.platform !== 'linux') {
-      return { ok: false, message: `${label} is only available on the Raspberry Pi` }
-    }
-
-    try {
-      await runCommand('systemctl', [action], process.cwd())
-      return { ok: true, message: `${label} requested` }
-    } catch (systemctlError) {
-      try {
-        await runCommand('sudo', ['-n', 'systemctl', action], process.cwd())
-        return { ok: true, message: `${label} requested` }
-      } catch (sudoError) {
-        return {
-          ok: false,
-          message: `${label} failed: ${errorMessage(sudoError || systemctlError)}`
-        }
-      }
-    }
+    return requestSystemPower(action, label)
   }
 
   async update(onStatus: StatusListener): Promise<SystemUpdateStatus> {
@@ -182,6 +165,38 @@ export class SystemUpdateService {
     listener(this.getStatus())
     return this.getStatus()
   }
+}
+
+type PowerCommand = (command: string, args: string[]) => Promise<void>
+
+export async function requestSystemPower(action: 'reboot' | 'poweroff', label: string, {
+  platform = process.platform,
+  piDeployment = process.env.ROUND_CARPLAY_DEPLOYMENT === 'playport-pi',
+  command = runPowerCommand
+}: { platform?: NodeJS.Platform; piDeployment?: boolean; command?: PowerCommand } = {}): Promise<SystemPowerResult> {
+  if (platform !== 'linux') return { ok: false, message: `${label} is only available on the Raspberry Pi` }
+  // The kiosk has exact passwordless sudo permissions. Calling unprivileged
+  // systemctl first can wait for a Polkit dialog that the kiosk cannot show.
+  const attempts: [string, string[]][] = piDeployment
+    ? [['sudo', ['-n', '/usr/bin/systemctl', action]]]
+    : [['/usr/bin/systemctl', [action]], ['sudo', ['-n', '/usr/bin/systemctl', action]]]
+  let failure: unknown
+  for (const [executable, args] of attempts) {
+    try {
+      await command(executable, args)
+      return { ok: true, message: `${label} requested` }
+    } catch (error) { failure = error }
+  }
+  return { ok: false, message: `${label} failed: ${errorMessage(failure)}` }
+}
+
+export function runPowerCommand(command: string, args: string[], timeout = 10_000): Promise<void> {
+  return new Promise((resolveCommand, rejectCommand) => {
+    execFile(command, args, { timeout, maxBuffer: MAX_COMMAND_OUTPUT }, error => {
+      if (error) rejectCommand(error)
+      else resolveCommand()
+    })
+  })
 }
 
 async function findBuiltAppImage(repoPath: string): Promise<string> {

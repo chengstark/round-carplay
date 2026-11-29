@@ -50,12 +50,20 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
   const [update, setUpdate] = useState<SystemUpdateStatus>({ state: 'idle', message: 'Your dashboard software' })
   const [confirmReboot, setConfirmReboot] = useState(false)
   const [rebooting, setRebooting] = useState(false)
+  useEffect(() => {
+    if (!rebooting) return
+    const timer = window.setTimeout(() => {
+      setRebooting(false)
+      setConfirmReboot(false)
+      setUpdate({ state: 'error', message: 'The Pi has not restarted. Restart was not confirmed; the controls are available again.' })
+    }, 60_000)
+    return () => window.clearTimeout(timer)
+  }, [rebooting])
   const [phone, setPhone] = useState<{ state: string; message: string; code?: string } | null>(null)
   const [wifiMode, setWifiMode] = useState<WifiModeStatus | null>(null)
   const [modeChanging, setModeChanging] = useState(false)
   const [pendingMode, setPendingMode] = useState<WifiMode | null>(null)
   const [modeMessage, setModeMessage] = useState('')
-  const modeStatus = useRef<HTMLParagraphElement>(null)
   useEffect(() => {
     if (page !== 'developer' || modeChanging) return
     let active = true
@@ -73,7 +81,6 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
     setModeMessage(mode === 'carplay'
       ? 'Starting the Pi hotspot… Your iPhone will reconnect automatically. Please wait.'
       : 'Joining internet Wi-Fi… CarPlay will stop. Please wait.')
-    window.requestAnimationFrame(() => modeStatus.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
     try {
       const result = await switchWifiModeConfirmed(window.carplay.network, mode)
       setWifiMode(result)
@@ -279,7 +286,7 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
           </button>
           <p className="settings-note">Use the pointer for testing with a mouse. Touch controls work with it hidden.</p>
           <p className="settings-eyebrow">WI-FI MODE</p>
-          <p ref={modeStatus} className="settings-note settings-mode-status" role="status" aria-live="polite" aria-busy={modeChanging}>
+          <p className="settings-note settings-mode-status" role="status" aria-live="polite" aria-busy={modeChanging}>
             {modeMessage || (updating ? 'Installing an update. Wi-Fi controls will be available when it finishes.'
               : !developer.enabled ? 'Enable developer controls to change Wi-Fi mode.'
               : !wifiMode ? 'Checking Wi-Fi mode…'
