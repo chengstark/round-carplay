@@ -39,6 +39,8 @@ jobs:
           ./node_modules/.bin/tsc --noEmit -p tsconfig.web.json --composite false
           node --test scripts/test-pi-deployment.cjs scripts/test-pi-updates.cjs scripts/test-navigation-overlay.cjs scripts/test-speed-ocr.cjs scripts/test-video-backpressure.cjs scripts/test-app-launch.cjs scripts/test-map-feed.cjs scripts/test-developer-controls.cjs scripts/test-wifi-mode-switch.cjs scripts/test-system-power.cjs scripts/test-recording-log.cjs
           python3 -m unittest discover -s deploy/pi -p 'test_*.py'
+          c++ -std=c++11 -Wall -Wextra -Ifirmware/cn5-brightness/src firmware/cn5-brightness/tests/wifi_selection_test.cpp -o /tmp/cn5-wifi-test
+          /tmp/cn5-wifi-test
       - name: Build the current PlayPort source snapshot
         run: |
           python3 - <<'PY'

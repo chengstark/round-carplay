@@ -99,6 +99,13 @@ chmod 0755 "$RELEASE/playport/linux/bt-bridge/bt-bridge"
 chmod 0755 "$RELEASE/deploy/diagnose-connection.py"
 chmod 0755 "$RELEASE/playport/bin/server"
 if [[ ! -f "$CONFIG" ]]; then python3 "$RELEASE/deploy/launch.py" configure; fi
+if [[ -f "$ROOT/private/brightness.json" ]]; then
+  # A controller keeps its identity across Pi replacements. Normalize legacy
+  # DHCP addresses and check discovery without any CarPlay or Wi-Fi operations.
+  if ! python3 "$RELEASE/deploy/brightness.py" setup; then
+    echo 'Brightness profile saved. Power the XIAO on the same Wi-Fi and retry brightness.py status.'
+  fi
+fi
 # Build and configure successfully before replacing the current release.
 if [[ -L "$ROOT/current" ]]; then
   ln -sfn "$(readlink "$ROOT/current")" "$ROOT/previous.new"
@@ -126,6 +133,7 @@ done
 printf '%s\n' "$KIOSK_USER" | sudo tee /etc/round-carplay/pi-user >/dev/null
 sudo install -d -m 0755 /usr/local/lib/round-carplay /etc/NetworkManager/dispatcher.d
 sudo install -m 0755 "$RELEASE/deploy/network.py" /usr/local/sbin/round-carplay-network
+sudo install -m 0755 "$RELEASE/deploy/brightness.py" /usr/local/lib/round-carplay/brightness.py
 sudo install -m 0755 "$RELEASE/deploy/recording.py" /usr/local/sbin/round-carplay-recording
 sudo install -m 0644 "$RELEASE/deploy/recording-replay.html" /usr/local/lib/round-carplay/recording-replay.html
 sudo install -m 0644 "$RELEASE/deploy/round-carplay-recording.service" /etc/systemd/system/round-carplay-recording.service
