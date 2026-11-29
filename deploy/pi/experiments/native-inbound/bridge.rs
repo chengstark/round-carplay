@@ -217,6 +217,12 @@ pub async fn run(address: Address) -> Result<(), String> {
     let device = adapter
         .device(address)
         .map_err(|e| format!("cannot look up device {address}: {e}"))?;
+    // Old inbound enrollments saved the bond without trusting the configured
+    // phone. Restore service authorization without starting a new pairing.
+    if device.is_paired().await.unwrap_or(false) && !device.is_trusted().await.unwrap_or(false) {
+        device.set_trusted(true).await
+            .map_err(|e| format!("cannot authorize the saved phone: {e}"))?;
+    }
     log(&format!("RFCOMM channel opening to {address}"));
     // One handle for the whole run: an in-flight blocking read keeps its bytes in the handle, so a second would lose a chunk.
     let mut stdin = tokio::io::stdin();

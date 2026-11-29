@@ -52,7 +52,9 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
   const [phone, setPhone] = useState<{ state: string; message: string; code?: string } | null>(null)
   const [wifiMode, setWifiMode] = useState<WifiModeStatus | null>(null)
   const [modeChanging, setModeChanging] = useState(false)
+  const [pendingMode, setPendingMode] = useState<WifiMode | null>(null)
   const [modeMessage, setModeMessage] = useState('')
+  const modeStatus = useRef<HTMLParagraphElement>(null)
   useEffect(() => {
     if (page !== 'developer' || modeChanging) return
     let active = true
@@ -65,15 +67,19 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
   }, [page, modeChanging])
   const switchWifiMode = async (mode: WifiMode) => {
     if (modeChanging) return
+    setPendingMode(mode)
     setModeChanging(true)
-    setModeMessage('Switching Wi-Fi… CarPlay will reconnect.')
+    setModeMessage(mode === 'carplay'
+      ? 'Starting the Pi hotspot… Your iPhone will reconnect automatically. Please wait.'
+      : 'Joining internet Wi-Fi… CarPlay will stop. Please wait.')
+    window.requestAnimationFrame(() => modeStatus.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
     try {
       const result = await window.carplay.network.setWifiMode(mode)
       setWifiMode(result)
       setModeMessage(result.message || (result.ok ? 'Wi-Fi mode changed.' : 'Could not change Wi-Fi mode.'))
       if (result.ipAddresses) setAddresses(result.ipAddresses)
     } catch (error) { setModeMessage(errorText(error)) }
-    finally { setModeChanging(false) }
+    finally { setModeChanging(false); setPendingMode(null) }
   }
   useEffect(() => {
     let active = true
@@ -272,20 +278,28 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
           </button>
           <p className="settings-note">Use the pointer for testing with a mouse. Touch controls work with it hidden.</p>
           <p className="settings-eyebrow">WI-FI MODE</p>
+          <p ref={modeStatus} className="settings-note settings-mode-status" role="status" aria-live="polite" aria-busy={modeChanging}>
+            {modeMessage || (updating ? 'Installing an update. Wi-Fi controls will be available when it finishes.'
+              : !developer.enabled ? 'Enable developer controls to change Wi-Fi mode.'
+              : !wifiMode ? 'Checking Wi-Fi mode…'
+              : !wifiMode.available ? wifiMode.message
+              : wifiMode.mode === 'carplay'
+                ? wifiMode.connected ? `Pi hotspot active: ${wifiMode.carSsid}.` : 'Starting the Pi hotspot…'
+                : wifiMode.connected ? 'Internet Wi-Fi connected. CarPlay is paused.' : 'Internet mode. Choose a network in Settings → Wi-Fi.')}
+          </p>
           <button type="button" id="wifi-mode-carplay" className="settings-action settings-secondary"
             aria-pressed={wifiMode?.mode === 'carplay'} disabled={!developer.enabled || !wifiMode?.available || modeChanging || updating}
             onClick={() => void switchWifiMode('carplay')}>
-            CarPlay mode{wifiMode?.mode === 'carplay' ? ' · Selected' : ''}
+            {pendingMode === 'carplay' ? 'Starting hotspot…' : `CarPlay mode${wifiMode?.mode === 'carplay' && wifiMode.connected ? ' · Active' : ''}`}
           </button>
           <button type="button" id="wifi-mode-internet" className="settings-action settings-secondary"
             aria-pressed={wifiMode?.mode === 'internet'} disabled={!developer.enabled || !wifiMode?.available || modeChanging || updating}
             onClick={() => void switchWifiMode('internet')}>
-            Internet mode{wifiMode?.mode === 'internet' ? ' · Selected' : ''}
+            {pendingMode === 'internet' ? 'Joining internet Wi-Fi…' : `Internet mode${wifiMode?.mode === 'internet' && wifiMode.connected ? ' · Active' : ''}`}
           </button>
           <p className="settings-note">CarPlay mode creates the Pi’s own Wi-Fi for driving. Internet mode pauses CarPlay and joins your saved network for updates. Choose a different internet network in Settings → Wi-Fi. The selected mode is remembered after reboot.</p>
           {wifiMode?.carSsid && <p className="settings-note">Car network: {wifiMode.carSsid}</p>}
           {wifiMode?.internetSsid && <p className="settings-note">Internet network: {wifiMode.internetSsid}</p>}
-          {(modeMessage || wifiMode?.message) && <p className="settings-note" role="status">{modeMessage || wifiMode?.message}</p>}
           <button type="button" id="developer-restart-pi" className="settings-action settings-secondary"
             disabled={modeChanging || updating} onClick={() => { setPage('system'); setConfirmReboot(true) }}>
             Restart Pi

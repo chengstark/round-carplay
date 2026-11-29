@@ -98,6 +98,9 @@
 .settings-eyebrow { font-size: 2.5cqw; letter-spacing: .13em; color: #b5c1a8; margin: 1cqw 0 3cqw; font-weight: 600; }
 .settings-description, .settings-note { font-size: 3.2cqw; color: #bac3b4; line-height: 1.45; margin: 0 0 3cqw; overflow-wrap: anywhere; }
 .settings-note[data-error='true'] { color: #ffb4a7; }
+.settings-mode-status { color: #e7efdb; padding: 2cqw; border-left: .6cqw solid #d9f58f; background: #1d261c; }
+.settings-mode-status[aria-busy='true'] { border-color: #edc681; }
+.settings-action[aria-pressed='true'] { border-color: #d9f58f; }
 .settings-action {
   display: flex;
   align-items: center;

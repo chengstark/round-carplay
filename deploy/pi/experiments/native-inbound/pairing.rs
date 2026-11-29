@@ -244,13 +244,20 @@ pub async fn pair_window(session: &Session, adapter: &Adapter, address: Address)
         let mut announced_bond = device.is_paired().await.unwrap_or(false);
         let deadline = tokio::time::Instant::now() + ENROLLMENT_TIME;
         loop {
+            // An inbound bond can complete immediately before the iAP listener
+            // clears the hold marker. Save trust before either exit path.
+            if device.is_paired().await.unwrap_or(false) {
+                if !device.is_trusted().await.unwrap_or(false) {
+                    device.set_trusted(true).await.map_err(failed)?;
+                }
+                if !announced_bond {
+                    println!("paired with {address}");
+                    announced_bond = true;
+                }
+            }
             if !hold.exists() {
                 log("phone opened accessory iAP; enrollment window complete");
                 return Ok(());
-            }
-            if !announced_bond && device.is_paired().await.unwrap_or(false) {
-                println!("paired with {address}");
-                announced_bond = true;
             }
             if tokio::time::Instant::now() >= deadline {
                 return Err("pairing window ended before the iPhone opened CarPlay; tap Finish pairing to retry".into());
