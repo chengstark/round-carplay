@@ -94,7 +94,7 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
         self.assertNotIn('private-test-secret', output.getvalue())
 
-    def test_kiosk_waits_for_health_and_runs_browser_without_forced_gpu_flags(self):
+    def test_kiosk_uses_software_ui_tiles_without_disabling_video_acceleration(self):
         with patch('sys.argv', ['launch.py', 'kiosk']), \
              patch('urllib.request.urlopen') as health, patch.object(launch.os, 'execvpe') as execute:
             health.return_value.__enter__.return_value.read.return_value = b'{"playportConfigured": true}'
@@ -104,6 +104,9 @@ class LaunchTests(unittest.TestCase):
         self.assertIn('-s', argv)
         self.assertIn('/usr/bin/chromium', argv)
         self.assertIn('--app=http://127.0.0.1:4000/', argv)
+        self.assertIn('--disable-gpu-rasterization', argv)
+        self.assertNotIn('--disable-gpu', argv)
+        self.assertNotIn('--disable-accelerated-video-decode', argv)
         self.assertNotIn('--no-sandbox', argv)
         self.assertNotIn('--ignore-gpu-blocklist', argv)
 

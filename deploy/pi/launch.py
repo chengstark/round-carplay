@@ -155,7 +155,10 @@ def main():
             time.sleep(1)
         else:
             raise SystemExit('Dashboard health check failed')
+        # Work around intermittent white clock/menu tiles seen on CM4. Override
+        # Debian's forced GPU rasterization while retaining GL/video acceleration.
         command = ['/usr/bin/cage', '-s', '--', '/usr/bin/chromium', '--ozone-platform=wayland',
+                   '--disable-gpu-rasterization',
                    '--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream',
                    '--no-first-run', '--no-default-browser-check', '--disable-session-crashed-bubble',
                    '--disable-notifications', '--password-store=basic',
