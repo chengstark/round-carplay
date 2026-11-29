@@ -10,6 +10,7 @@ import secrets
 import subprocess
 import sys
 import time
+from device_name import device_name
 
 ROOT = Path.home() / '.local/share/round-carplay-pi'
 CONFIG = Path.home() / '.config/round-carplay-deploy/settings.json'
@@ -79,6 +80,11 @@ def lan_address():
 
 
 def wifi_channel():
+    # An AP does not appear as an IN-USE result in a scan of other networks.
+    info = subprocess.run(['iw', 'dev', 'wlan0', 'info'], capture_output=True, text=True)
+    channel = re.search(r'\bchannel\s+(\d+)\s+\(', info.stdout)
+    if channel:
+        return channel.group(1)
     result = subprocess.run(['nmcli', '-t', '-f', 'IN-USE,CHAN', 'device', 'wifi', 'list', '--rescan', 'no'],
                             capture_output=True, text=True)
     match = re.search(r'^\*:(\d+)$', result.stdout, re.MULTILINE)
@@ -87,10 +93,13 @@ def wifi_channel():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('service', choices=['configure', 'host', 'backend', 'kiosk'])
+    parser.add_argument('service', choices=['configure', 'name', 'host', 'backend', 'kiosk'])
     args = parser.parse_args()
     if args.service == 'configure':
         configure()
+        return
+    if args.service == 'name':
+        print(device_name(load() if CONFIG.exists() else {}))
         return
     data = load()
     current = ROOT / 'current'
@@ -111,7 +120,7 @@ def main():
         state.mkdir(parents=True, exist_ok=True, mode=0o700)
         (state / 'config.json').write_text(json.dumps({'wifiPassphrase': data['password']}))
         (state / 'config.json').chmod(0o600)
-        command = [str(current / 'playport/bin/server'), '--wireless', '--round',
+        command = [str(current / 'playport/bin/server'), '--device-name', device_name(data), '--wireless', '--round',
                    '--diameter', '512', '--ui-scale', '100', '--main-render-scale', '200',
                    '--fps', '60', '--no-audio', '--wifi-ssid', data['ssid'], '--bt-address', data['phone'],
                    '--wifi-channel', wifi_channel(),

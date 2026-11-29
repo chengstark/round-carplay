@@ -6,17 +6,227 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
+import secrets
 import ssl
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.request
+import uuid as uuidlib
 
 NETWORK_FILE = Path('/etc/round-carplay/network.json')
 USER_FILE = Path('/etc/round-carplay/pi-user')
 INTERFACE = 'wlan0'
 PENDING_RESTART = Path('/run/round-carplay-network-restart-pending')
+MODE_FILE = Path('/etc/round-carplay/wifi-mode.json')
+CAR_PROFILE = Path('/etc/NetworkManager/system-connections/round-carplay-car.nmconnection')
+CAR_ADDRESS = '10.42.0.1'
+INTERNET_MODE = Path('/etc/round-carplay/internet-mode')
+
+
+def write_private(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix='.' + path.name + '-')
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            stream.write(data if isinstance(data, str) else json.dumps(data) + '\n')
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def mode_config():
+    return json.loads(MODE_FILE.read_text()) if MODE_FILE.exists() else {'mode': 'internet'}
+
+
+def car_ssid():
+    try:
+        serial = Path('/proc/device-tree/serial-number').read_text().strip('\0\r\n ').lower()
+    except OSError:
+        serial = ''
+    if not re.fullmatch(r'[0-9a-f]{6,}', serial):
+        raise RuntimeError('Cannot identify this Pi for its private CarPlay network')
+    return 'clock-' + serial[-6:]
+
+
+def prepare_car_profile():
+    config = mode_config()
+    if config.get('carUuid') and CAR_PROFILE.exists():
+        return config
+    config.update({'carUuid': str(uuidlib.uuid4()), 'carSsid': car_ssid(),
+                   'carPassword': secrets.token_urlsafe(24)})
+    current = active_uuid()
+    if current and nm('-g', '802-11-wireless.mode', 'connection', 'show', 'uuid', current) == 'infrastructure':
+        config['internetUuid'] = current
+        config['internetSsid'] = nm('-e', 'no', '-g', '802-11-wireless.ssid', 'connection', 'show', 'uuid', current)
+    # Root-only keyfile: credentials never appear in a process argument, UI or log.
+    write_private(CAR_PROFILE, f'''[connection]
+id=RoundCarPlay-car
+uuid={config['carUuid']}
+type=wifi
+interface-name={INTERFACE}
+autoconnect=false
+autoconnect-priority=999
+autoconnect-retries=0
+
+[wifi]
+mode=ap
+ssid={config['carSsid']}
+band=bg
+channel=6
+cloned-mac-address=permanent
+powersave=2
+
+[wifi-security]
+key-mgmt=wpa-psk
+proto=rsn;
+pairwise=ccmp;
+group=ccmp;
+psk={config['carPassword']}
+
+[ipv4]
+method=shared
+address1={CAR_ADDRESS}/24
+never-default=true
+
+[ipv6]
+method=disabled
+''')
+    nm('connection', 'load', str(CAR_PROFILE))
+    write_private(MODE_FILE, config)
+    return config
+
+
+def mode_status():
+    config = mode_config()
+    current = active_uuid()
+    target = config.get('carUuid') if config['mode'] == 'carplay' else config.get('internetUuid')
+    return {'available': True, 'mode': config['mode'],
+            'connected': bool(current and (current == target if target else True)),
+            'carSsid': config.get('carSsid', ''), 'internetSsid': config.get('internetSsid', ''),
+            'ipAddresses': addresses()}
+
+
+def mode_priorities(config, mode):
+    if config.get('carUuid'):
+        nm('connection', 'modify', 'uuid', config['carUuid'],
+           'connection.autoconnect', 'yes' if mode == 'carplay' else 'no',
+           'connection.autoconnect-priority', '999')
+    if config.get('internetUuid'):
+        nm('connection', 'modify', 'uuid', config['internetUuid'],
+           'connection.autoconnect', 'yes', 'connection.autoconnect-priority', '950')
+
+
+def remember_internet(current, ssid):
+    if MODE_FILE.exists():
+        config = mode_config()
+        config.update({'mode': 'internet', 'internetUuid': current, 'internetSsid': ssid})
+        mode_priorities(config, 'internet')
+        write_private(MODE_FILE, config)
+
+
+def disconnect_phone_transport():
+    """End the old link, retaining the bond, before advertising new Wi-Fi."""
+    try:
+        account = pwd.getpwnam(USER_FILE.read_text().strip())
+        settings = Path(account.pw_dir) / '.config/round-carplay-deploy/settings.json'
+        phone = json.loads(settings.read_text()).get('phone', '')
+    except (OSError, ValueError, KeyError):
+        return
+    if not isinstance(phone, str) or not re.fullmatch(r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}', phone):
+        return
+    try:
+        run('bluetoothctl', '--timeout', '5', 'disconnect', phone, timeout=8)
+    except (RuntimeError, subprocess.TimeoutExpired):
+        pass  # A phone which is already disconnected needs no cleanup.
+
+
+def apply_host_policy():
+    mode = mode_config()['mode']
+    if mode == 'internet':
+        write_private(INTERNET_MODE, 'CarPlay is paused in Internet mode.\n')
+        PENDING_RESTART.unlink(missing_ok=True)
+    else:
+        INTERNET_MODE.unlink(missing_ok=True)
+    run('systemctl', '--no-block', 'stop' if mode == 'internet' else 'start',
+        'round-carplay-playport.service', timeout=10)
+
+
+def set_mode(mode):
+    if mode not in ('carplay', 'internet'):
+        raise ValueError('Choose CarPlay or Internet mode')
+    config = prepare_car_profile()
+    previous = active_uuid()
+    old_config = dict(config)
+    if previous and previous != config['carUuid']:
+        if nm('-g', '802-11-wireless.mode', 'connection', 'show', 'uuid', previous) == 'infrastructure':
+            config['internetUuid'] = previous
+            config['internetSsid'] = nm('-e', 'no', '-g', '802-11-wireless.ssid', 'connection', 'show', 'uuid', previous)
+    target = config['carUuid'] if mode == 'carplay' else config.get('internetUuid')
+    if not target:
+        raise RuntimeError('Choose an internet network in Settings → Wi-Fi first')
+    if previous == target and config['mode'] == mode:
+        apply_host_policy()
+        return {**mode_status(), 'ok': True, 'message': 'Already using ' + mode + ' mode.'}
+    run('systemctl', 'stop', 'round-carplay-playport.service', timeout=25)
+    try:
+        disconnect_phone_transport()
+        mode_priorities(config, mode)
+        nm('--wait', '30', 'connection', 'up', 'uuid', target, 'ifname', INTERFACE)
+        if active_uuid() != target:
+            raise RuntimeError('The requested Wi-Fi mode did not activate')
+        # Persist before sync so the AP is recognized as our own profile.
+        config['mode'] = mode
+        write_private(MODE_FILE, config)
+        sync_network(restart=False)
+        PENDING_RESTART.unlink(missing_ok=True)
+        return {**mode_status(), 'ok': True, 'message':
+                'CarPlay mode ready. The iPhone reconnects to the Pi’s Wi-Fi.' if mode == 'carplay' else
+                'Internet mode ready. CarPlay is paused; updates and home-network access are available.'}
+    except (RuntimeError, subprocess.TimeoutExpired):
+        write_private(MODE_FILE, old_config)
+        mode_priorities(old_config, old_config['mode'])
+        restored = False
+        if previous:
+            try:
+                nm('--wait', '20', 'connection', 'up', 'uuid', previous, 'ifname', INTERFACE, timeout=25)
+                sync_network(restart=False)
+                restored = True
+            except (RuntimeError, subprocess.TimeoutExpired):
+                pass
+        return {**mode_status(), 'ok': False, 'message': 'Could not switch Wi-Fi mode. ' +
+                ('Restored the previous connection.' if restored else 'Use Settings → Wi-Fi to reconnect.')}
+    finally:
+        apply_host_policy()
+
+
+def recover_network():
+    config = mode_config()
+    target = config.get('carUuid') if config['mode'] == 'carplay' else config.get('internetUuid')
+    current = active_uuid()
+    if target and current != target:
+        nm('--wait', '20', 'connection', 'up', 'uuid', target, 'ifname', INTERFACE, timeout=25)
+    elif not current:
+        nm('--wait', '20', 'device', 'connect', INTERFACE, timeout=25)
+    sync_network()
+
+
+def prepare_boot():
+    # The systemd condition also prevents backend Wants/recovery from starting
+    # the host on a maintenance network after a reboot.
+    if mode_config()['mode'] == 'internet':
+        write_private(INTERNET_MODE, 'CarPlay is paused in Internet mode.\n')
+    else:
+        INTERNET_MODE.unlink(missing_ok=True)
+    if MODE_FILE.exists():
+        # Restore the explicit role before PlayPort reads Wi-Fi credentials,
+        # and clear the previous phone transport without deleting its bond.
+        recover_network()
+        if mode_config()['mode'] == 'carplay':
+            disconnect_phone_transport()
 
 
 def run(*args, input=None, timeout=40):
@@ -110,7 +320,7 @@ def sync_network(restart=True):
         return False
     ssid = nm('-e', 'no', '-g', '802-11-wireless.ssid', 'connection', 'show', 'uuid', uuid)
     mode = nm('-g', '802-11-wireless.mode', 'connection', 'show', 'uuid', uuid)
-    if mode != 'infrastructure':
+    if mode != 'infrastructure' and not (mode == 'ap' and uuid == mode_config().get('carUuid')):
         return False
     try:
         password = nm('-e', 'no', '--show-secrets', '-g', '802-11-wireless-security.psk',
@@ -144,12 +354,14 @@ def sync_network(restart=True):
         os.chmod(temporary, 0o640)
         os.chown(temporary, 0, account.pw_gid)
         os.replace(temporary, NETWORK_FILE)
-        if restart:
+        if restart and not INTERNET_MODE.exists():
             PENDING_RESTART.touch(mode=0o600, exist_ok=True)
     # The recovery timer also runs during active CarPlay. Restarting PlayPort
     # here kills its AirPlay streams even if only Wi-Fi metadata changed.
     # Keep the pending marker and let the next timer tick restart when idle.
-    if restart and PENDING_RESTART.exists() and not carplay_active():
+    if INTERNET_MODE.exists():
+        PENDING_RESTART.unlink(missing_ok=True)
+    elif restart and PENDING_RESTART.exists() and not carplay_active():
         run('systemctl', '--no-block', 'try-restart', 'round-carplay-playport.service', timeout=10)
         PENDING_RESTART.unlink(missing_ok=True)
     return changed
@@ -166,6 +378,7 @@ def connect(request):
     run('systemctl', 'stop', 'round-carplay-playport.service', timeout=25)
     created = None
     try:
+        disconnect_phone_transport()
         if saved and not password:
             nm('--wait', '30', 'connection', 'up', 'uuid', saved['uuid'], 'ifname', INTERFACE)
         else:
@@ -185,7 +398,8 @@ def connect(request):
             raise RuntimeError('The network did not connect')
         nm('connection', 'modify', 'uuid', current, 'connection.autoconnect-priority', '100')
         sync_network(restart=False)
-        return {'ok': True, 'message': f'Connected to {ssid}. CarPlay is reconnecting.', 'ipAddresses': addresses()}
+        remember_internet(current, ssid)
+        return {'ok': True, 'message': f'Connected to {ssid}. CarPlay is paused in Internet mode.', 'ipAddresses': addresses()}
     except (RuntimeError, subprocess.TimeoutExpired):
         restored = False
         if previous:
@@ -204,24 +418,32 @@ def connect(request):
             'Restored the previous connection.' if restored else 'Check the network name and password, then retry.'),
             'ipAddresses': addresses()}
     finally:
-        run('systemctl', '--no-block', 'start', 'round-carplay-playport.service', timeout=10)
+        apply_host_policy()
 
 
 def main():
-    if os.geteuid() != 0 or len(sys.argv) != 2 or sys.argv[1] not in ('scan', 'connect', 'sync', 'recover'):
+    if os.geteuid() != 0 or len(sys.argv) != 2 or sys.argv[1] not in ('scan', 'connect', 'sync', 'recover', 'boot', 'status', 'mode', 'carplay', 'internet'):
         raise SystemExit('Use the installed privileged network helper')
     command = sys.argv[1]
     if command == 'scan':
         print(json.dumps(snapshot()))
+        return
+    if command == 'status':
+        print(json.dumps(mode_status()))
         return
     with open('/run/lock/round-carplay-network.lock', 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if command == 'connect':
             request = json.loads(sys.stdin.read(4097))
             print(json.dumps(connect(request)))
+        elif command in ('mode', 'carplay', 'internet'):
+            mode = json.loads(sys.stdin.read(4097)).get('mode') if command == 'mode' else command
+            print(json.dumps(set_mode(mode)))
+        elif command == 'recover':
+            recover_network()
+        elif command == 'boot':
+            prepare_boot()
         else:
-            if command == 'recover' and not active_uuid():
-                nm('--wait', '20', 'device', 'connect', INTERFACE, timeout=25)
             sync_network()
 
 

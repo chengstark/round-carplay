@@ -5,7 +5,10 @@ import type { BluetoothActionResult, BluetoothSnapshot } from '../main/bluetooth
 import type {
   IpAddress,
   NetworkSnapshot,
-  WifiConnectResult
+  WifiConnectResult,
+  WifiMode,
+  WifiModeResult,
+  WifiModeStatus
 } from '../main/network/NetworkService'
 import type {
   SystemPowerOffResult,
@@ -82,7 +85,9 @@ export const api: CarplayApi = {
     scanWifi: (): Promise<NetworkSnapshot> => ipcRenderer.invoke('network-scan-wifi'),
     connectWifi: (ssid: string, password: string): Promise<WifiConnectResult> =>
       ipcRenderer.invoke('network-connect-wifi', ssid, password),
-    getIpAddresses: (): Promise<IpAddress[]> => ipcRenderer.invoke('network-get-ip-addresses')
+    getIpAddresses: (): Promise<IpAddress[]> => ipcRenderer.invoke('network-get-ip-addresses'),
+    getWifiMode: (): Promise<WifiModeStatus> => ipcRenderer.invoke('network-get-wifi-mode'),
+    setWifiMode: (mode: WifiMode): Promise<WifiModeResult> => ipcRenderer.invoke('network-set-wifi-mode', mode)
   },
 
   bluetooth: {

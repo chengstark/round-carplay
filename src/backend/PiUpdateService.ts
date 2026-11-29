@@ -202,7 +202,8 @@ function requireHttps(url: string): void {
   const parsed = new URL(url)
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) throw new Error('Updates require an HTTPS URL')
 }
-function carplayBusy(): Promise<boolean> {
+export function carplayBusy(paused = existsSync('/etc/round-carplay/internet-mode')): Promise<boolean> {
+  if (paused) return Promise.resolve(false)
   return new Promise(resolve => {
     // Self-signed TLS is accepted only for our fixed loopback host status API.
     const request = get('https://127.0.0.1:8080/api/status', { rejectUnauthorized: false, timeout: 3_000 }, response => {

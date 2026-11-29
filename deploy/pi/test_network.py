@@ -68,5 +68,153 @@ class NetworkRestartTests(unittest.TestCase):
                 ])
 
 
+class WifiModeTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        root = Path(self.temporary.name)
+        self.mode = root / 'mode.json'
+        self.metadata = root / 'network.json'
+        self.profile = root / 'car.nmconnection'
+        self.user = root / 'pi-user'
+        self.user.write_text('pi')
+        settings = root / '.config/round-carplay-deploy/settings.json'
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({'phone': '00:11:22:33:44:55'}))
+        self.current = 'home-uuid'
+        self.commands = []
+        self.fail_car = False
+        for name, value in [('MODE_FILE', self.mode), ('NETWORK_FILE', self.metadata),
+                            ('CAR_PROFILE', self.profile), ('USER_FILE', self.user),
+                            ('INTERNET_MODE', root / 'internet-mode'),
+                            ('PENDING_RESTART', root / 'pending')]:
+            patcher = patch.object(network, name, value)
+            patcher.start(); self.addCleanup(patcher.stop)
+        for target, kwargs in [
+            ('active_uuid', {'side_effect': lambda: self.current}),
+            ('car_ssid', {'return_value': 'clock-aabbcc'}),
+            ('nm', {'side_effect': self.nm}),
+            ('run', {'side_effect': self.run_command}),
+            ('addresses', {'side_effect': lambda: [{'interface': 'wlan0', 'address':
+                network.CAR_ADDRESS if self.current != 'home-uuid' else '192.0.2.20'}]}),
+            ('carplay_active', {'return_value': True}),
+        ]:
+            patcher = patch.object(network, target, **kwargs)
+            patcher.start(); self.addCleanup(patcher.stop)
+        patcher = patch.object(network.pwd, 'getpwnam', return_value=SimpleNamespace(pw_gid=1000, pw_dir=str(root)))
+        patcher.start(); self.addCleanup(patcher.stop)
+        patcher = patch.object(network.os, 'chown')
+        patcher.start(); self.addCleanup(patcher.stop)
+
+    def run_command(self, *args, **kwargs):
+        self.commands.append(args)
+        return 'Power save: off' if args[:2] == ('iw', 'dev') else ''
+
+    def nm(self, *args, **kwargs):
+        self.commands.append(('nmcli', *args))
+        if 'up' in args:
+            target = args[args.index('uuid') + 1]
+            if self.fail_car and target != 'home-uuid':
+                raise RuntimeError('test AP activation failure')
+            self.current = target
+        current = args[-1] if 'uuid' in args else self.current
+        values = {
+            '802-11-wireless.mode': 'infrastructure' if current == 'home-uuid' else 'ap',
+            '802-11-wireless.ssid': 'home-network' if current == 'home-uuid' else 'clock-aabbcc',
+            '802-11-wireless-security.psk': 'home-test-password' if current == 'home-uuid' else json.loads(self.mode.read_text())['carPassword'],
+            '802-11-wireless.powersave,connection.autoconnect,connection.autoconnect-retries': '2\nyes\n0',
+        } if self.mode.exists() else {
+            '802-11-wireless.mode': 'infrastructure', '802-11-wireless.ssid': 'home-network',
+        }
+        return next((values[arg] for arg in args if arg in values), '')
+
+    def test_car_mode_uses_stable_private_ap_and_announces_its_actual_credentials(self):
+        result = network.set_mode('carplay')
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['mode'], 'carplay')
+        config = json.loads(self.mode.read_text())
+        self.assertEqual(config['internetUuid'], 'home-uuid')
+        self.assertEqual(config['internetSsid'], 'home-network')
+        metadata = json.loads(self.metadata.read_text())
+        self.assertEqual(metadata['address'], '10.42.0.1')
+        self.assertEqual(metadata['ssid'], config['carSsid'])
+        self.assertEqual(metadata['password'], config['carPassword'])
+        self.assertEqual(self.mode.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.profile.stat().st_mode & 0o777, 0o600)
+        self.assertIn('mode=ap', self.profile.read_text())
+        self.assertIn('method=shared', self.profile.read_text())
+        self.assertNotIn(config['carPassword'], str(self.commands))
+        self.assertNotIn(config['carPassword'], json.dumps(result))
+        self.assertIn(('bluetoothctl', '--timeout', '5', 'disconnect', '00:11:22:33:44:55'), self.commands)
+        self.assertFalse(any('remove' in command for command in self.commands), 'network switching must retain the phone bond')
+        before = list(self.commands)
+        self.assertTrue(network.set_mode('carplay')['ok'])
+        self.assertFalse(any(c[0] == 'systemctl' and ('stop' in c or 'restart' in c) for c in self.commands[len(before):]), 'same mode must not interrupt CarPlay')
+
+    def test_return_to_internet_restores_selected_network_and_preserves_ap_identity(self):
+        network.set_mode('carplay')
+        original = json.loads(self.mode.read_text())
+        result = network.set_mode('internet')
+        self.assertTrue(result['ok'])
+        self.assertEqual(self.current, 'home-uuid')
+        updated = json.loads(self.mode.read_text())
+        self.assertEqual(updated['mode'], 'internet')
+        self.assertEqual(updated['carPassword'], original['carPassword'])
+        self.assertEqual(updated['carUuid'], original['carUuid'])
+        self.assertEqual(json.loads(self.metadata.read_text())['password'], 'home-test-password')
+        self.assertTrue(any('connection.autoconnect' in c and 'no' in c for c in self.commands))
+        self.assertTrue(network.INTERNET_MODE.exists())
+        self.assertEqual([c for c in self.commands if c[0]=='systemctl'][-1],
+                         ('systemctl','--no-block','stop','round-carplay-playport.service'))
+
+    def test_failed_switch_restores_previous_mode_and_network(self):
+        self.fail_car = True
+        result = network.set_mode('carplay')
+        self.assertFalse(result['ok'])
+        self.assertEqual(self.current, 'home-uuid')
+        self.assertEqual(json.loads(self.mode.read_text())['mode'], 'internet')
+        self.assertIn('Restored', result['message'])
+
+    def test_recovery_reactivates_selected_ap_without_trying_home_router(self):
+        network.set_mode('carplay')
+        target = self.current
+        self.commands.clear()
+        network.recover_network()
+        self.assertFalse(any('up' in c for c in self.commands), 'a healthy AP must not be restarted')
+        self.current = None
+        self.commands.clear()
+        network.recover_network()
+        self.assertEqual(self.current, target)
+        activations = [c for c in self.commands if 'up' in c]
+        self.assertEqual(len(activations), 1)
+        self.assertIn(target, activations[0])
+        self.assertNotIn('home-uuid', activations[0])
+
+    def test_invalid_mode_is_rejected_before_any_network_commands(self):
+        with self.assertRaises(ValueError): network.set_mode('something-else')
+        self.assertEqual(self.commands, [])
+
+    def test_boot_restores_selected_role_before_clearing_the_old_phone_link(self):
+        network.set_mode('carplay')
+        self.current = 'home-uuid'
+        self.commands.clear()
+        network.prepare_boot()
+        activate = next(i for i,c in enumerate(self.commands) if 'up' in c)
+        disconnect = next(i for i,c in enumerate(self.commands) if c[0] == 'bluetoothctl')
+        self.assertLess(activate, disconnect)
+        self.assertEqual(self.current, json.loads(self.mode.read_text())['carUuid'])
+
+    def test_internet_boot_and_recovery_keep_carplay_stopped(self):
+        network.set_mode('carplay')
+        network.set_mode('internet')
+        self.commands.clear()
+        network.prepare_boot()
+        network.recover_network()
+        self.assertTrue(network.INTERNET_MODE.exists())
+        self.assertFalse(any(c[0]=='systemctl' and ('start' in c or 'try-restart' in c) for c in self.commands))
+        network.set_mode('carplay')
+        self.assertFalse(network.INTERNET_MODE.exists())
+
+
 if __name__ == '__main__':
     unittest.main()

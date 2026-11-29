@@ -35,13 +35,15 @@ class LaunchTests(unittest.TestCase):
         with patch('sys.argv', ['launch.py', 'host']), patch.object(launch, 'lan_address', return_value='192.168.2.9'), \
              patch.object(launch, 'wifi_channel', return_value='6'), patch.object(launch.os, 'chdir'), \
              patch.object(launch.os, 'execvpe') as execute, patch.object(launch.subprocess, 'Popen'), \
-             patch.object(launch, 'configure_display_only_audio'), patch.dict(os.environ, {}, clear=True):
+             patch.object(launch, 'configure_display_only_audio'), \
+             patch.object(launch, 'device_name', return_value='clock-99a370'), patch.dict(os.environ, {}, clear=True):
             launch.main()
         command, argv, env = execute.call_args.args
         self.assertTrue(command.endswith('/playport/bin/server'))
         self.assertEqual(argv[argv.index('--diameter') + 1], '512')
         self.assertEqual(argv[argv.index('--main-render-scale') + 1], '200')
         self.assertEqual(argv[argv.index('--bind') + 1], '192.168.2.9')
+        self.assertEqual(argv[argv.index('--device-name') + 1], 'clock-99a370')
         self.assertIn('--no-audio', argv)
         self.assertEqual(env['PLAYPORT_WIFI_PASSPHRASE'], 'private-test-secret')
         self.assertEqual(env['PLAYPORT_OUTBOUND_HOLD_FILE'], str(self.root / 'state/phone-connect-hold'))
@@ -69,6 +71,17 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(env['ROUND_CARPLAY_DEPLOYMENT'], 'playport-pi')
         self.assertEqual(env['PLAYPORT_WS_URL'], 'wss://127.0.0.1:8080/ws?token=' + 't' * 64)
         self.assertNotIn('private-test-secret', str(argv))
+
+    def test_ap_channel_is_read_from_interface_without_scanning_other_networks(self):
+        with patch.object(launch.subprocess, 'run', return_value=type('Info', (), {'stdout': 'Interface wlan0\n\ttype AP\n\tchannel 6 (2437 MHz), width: 20 MHz\n'})()) as run:
+            self.assertEqual(launch.wifi_channel(), '6')
+            self.assertEqual(run.call_count, 1)
+
+    def test_channel_falls_back_to_cached_scan_when_interface_info_is_unavailable(self):
+        with patch.object(launch.subprocess, 'run', side_effect=[
+            type('Info', (), {'stdout': ''})(), type('Info', (), {'stdout': '*:149\n'})()
+        ]):
+            self.assertEqual(launch.wifi_channel(), '149')
 
     def test_configure_preserves_access_token_and_does_not_echo_password(self):
         with patch('builtins.input', side_effect=['', '']), \

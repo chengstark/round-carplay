@@ -5,7 +5,7 @@ import type {
   BluetoothActionResult,
   BluetoothSnapshot
 } from '../main/bluetooth/BluetoothService'
-import type { IpAddress, NetworkSnapshot, WifiConnectResult } from '../main/network/NetworkService'
+import type { IpAddress, NetworkSnapshot, WifiConnectResult, WifiMode, WifiModeResult, WifiModeStatus } from '../main/network/NetworkService'
 import type {
   RuntimeKind,
   RuntimeSwitchResult,
@@ -65,6 +65,8 @@ export interface CarplayApi {
     scanWifi(): Promise<NetworkSnapshot>
     connectWifi(ssid: string, password: string): Promise<WifiConnectResult>
     getIpAddresses(): Promise<IpAddress[]>
+    getWifiMode(): Promise<WifiModeStatus>
+    setWifiMode(mode: WifiMode): Promise<WifiModeResult>
   }
   bluetooth: {
     scan(): Promise<BluetoothSnapshot>

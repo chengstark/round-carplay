@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import BrightnessControls from './BrightnessControls'
-import type { IpAddress, WifiNetwork } from '../../../main/network/NetworkService'
+import type { IpAddress, WifiNetwork, WifiMode, WifiModeStatus } from '../../../main/network/NetworkService'
 import type { SystemUpdateStatus } from '../../../main/update/SystemUpdateService'
 import './SystemMenu.css'
 import { readDeveloperControls, saveDeveloperControls } from '../developerControls'
@@ -50,6 +50,31 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
   const [confirmReboot, setConfirmReboot] = useState(false)
   const [rebooting, setRebooting] = useState(false)
   const [phone, setPhone] = useState<{ state: string; message: string; code?: string } | null>(null)
+  const [wifiMode, setWifiMode] = useState<WifiModeStatus | null>(null)
+  const [modeChanging, setModeChanging] = useState(false)
+  const [modeMessage, setModeMessage] = useState('')
+  useEffect(() => {
+    if (page !== 'developer' || modeChanging) return
+    let active = true
+    const poll = () => { void window.carplay.network.getWifiMode().then(value => {
+      if (active) setWifiMode(value)
+    }).catch(() => undefined) }
+    poll()
+    const timer = window.setInterval(poll, 5_000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [page, modeChanging])
+  const switchWifiMode = async (mode: WifiMode) => {
+    if (modeChanging) return
+    setModeChanging(true)
+    setModeMessage('Switching Wi-Fi… CarPlay will reconnect.')
+    try {
+      const result = await window.carplay.network.setWifiMode(mode)
+      setWifiMode(result)
+      setModeMessage(result.message || (result.ok ? 'Wi-Fi mode changed.' : 'Could not change Wi-Fi mode.'))
+      if (result.ipAddresses) setAddresses(result.ipAddresses)
+    } catch (error) { setModeMessage(errorText(error)) }
+    finally { setModeChanging(false) }
+  }
   useEffect(() => {
     let active = true
     const poll = () => { void fetch('/api/phone').then(r => r.json()).then(value => {
@@ -166,7 +191,7 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
             <strong>CarPlay phone</strong><p>{phone.message}</p>
             {phone.code && <p style={{ fontSize: 28, letterSpacing: 4 }}>{phone.code}</p>}
             {phone.state === 'paired' && <p>Your saved Bluetooth pairing will be reused.</p>}
-            <button className="settings-action settings-primary" type="button" disabled={phone.state === 'pairing' || phone.state === 'connecting'}
+            <button className="settings-action settings-primary" type="button" disabled={phone.state === 'pairing' || phone.state === 'connecting' || phone.state === 'paused'}
               onClick={() => {
                 setPhone(phone.state === 'paired'
                   ? { state: 'connecting', message: 'Connecting using your saved Bluetooth pairing…' }
@@ -175,7 +200,7 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
                   if (!response.ok) throw new Error('Phone connection service is unavailable')
                 }).catch(error => setPhone({ state: 'error', message: errorText(error) }))
               }}>
-              {phone.state === 'connecting' ? 'Connecting…' : phone.state === 'pairing' ? 'Pairing…' : phone.state === 'paired' ? 'Connect iPhone' : phone.state === 'enrolling' ? 'Finish pairing' : 'Pair iPhone'}
+              {phone.state === 'paused' ? 'CarPlay paused' : phone.state === 'connecting' ? 'Connecting…' : phone.state === 'pairing' ? 'Pairing…' : phone.state === 'paired' ? 'Connect iPhone' : phone.state === 'enrolling' ? 'Finish pairing' : 'Pair iPhone'}
             </button>
           </div>}
           <nav className="settings-categories" aria-label="Settings sections">
@@ -203,7 +228,7 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
               <input type={showPassword ? 'text' : 'password'} value={password} onChange={event => setPassword(event.target.value)} autoComplete="new-password" disabled={connecting} />
             </label>}
             {selected.security && <button type="button" className="settings-action settings-secondary" onClick={() => setShowPassword(value => !value)} aria-pressed={showPassword}>{showPassword ? 'Hide password' : 'Show password'}</button>}
-            <p className="settings-note">CarPlay reconnects after switching networks. {selected.saved && 'Leave the password blank to use the saved connection.'}</p>
+            <p className="settings-note">Joining a network selects Internet mode and pauses CarPlay. {selected.saved && 'Leave the password blank to use the saved connection.'}</p>
             <button type="button" className="settings-action settings-primary" disabled={connecting || Boolean(selected.security && !selected.saved && !password)} onClick={() => void connect()}>{connecting ? 'Connecting…' : selected.saved ? 'Connect' : 'Join network'}</button>
           </> : <>
             <div className="settings-page-intro"><p>{available === false ? 'Network connection' : 'Choose your network'}</p>{available !== false && <button type="button" className="settings-action settings-secondary" disabled={scanning} onClick={() => void scan()}>{scanning ? 'Scanning…' : 'Scan again'}</button>}</div>
@@ -246,6 +271,25 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
             Show mouse pointer: {developer.showMousePointer ? 'On' : 'Off'}
           </button>
           <p className="settings-note">Use the pointer for testing with a mouse. Touch controls work with it hidden.</p>
+          <p className="settings-eyebrow">WI-FI MODE</p>
+          <button type="button" id="wifi-mode-carplay" className="settings-action settings-secondary"
+            aria-pressed={wifiMode?.mode === 'carplay'} disabled={!developer.enabled || !wifiMode?.available || modeChanging || updating}
+            onClick={() => void switchWifiMode('carplay')}>
+            CarPlay mode{wifiMode?.mode === 'carplay' ? ' · Selected' : ''}
+          </button>
+          <button type="button" id="wifi-mode-internet" className="settings-action settings-secondary"
+            aria-pressed={wifiMode?.mode === 'internet'} disabled={!developer.enabled || !wifiMode?.available || modeChanging || updating}
+            onClick={() => void switchWifiMode('internet')}>
+            Internet mode{wifiMode?.mode === 'internet' ? ' · Selected' : ''}
+          </button>
+          <p className="settings-note">CarPlay mode creates the Pi’s own Wi-Fi for driving. Internet mode pauses CarPlay and joins your saved network for updates. Choose a different internet network in Settings → Wi-Fi. The selected mode is remembered after reboot.</p>
+          {wifiMode?.carSsid && <p className="settings-note">Car network: {wifiMode.carSsid}</p>}
+          {wifiMode?.internetSsid && <p className="settings-note">Internet network: {wifiMode.internetSsid}</p>}
+          {(modeMessage || wifiMode?.message) && <p className="settings-note" role="status">{modeMessage || wifiMode?.message}</p>}
+          <button type="button" id="developer-restart-pi" className="settings-action settings-secondary"
+            disabled={modeChanging || updating} onClick={() => { setPage('system'); setConfirmReboot(true) }}>
+            Restart Pi
+          </button>
         </>}
 
         {page === 'system' && <>
@@ -259,7 +303,10 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
             <p className="settings-note">Updates download over Wi-Fi. Installing briefly disconnects CarPlay. Automatic updates wait until CarPlay is idle.</p>
             <p className="settings-note" role="status" data-error={update.state === 'error'}>{update.message}</p>
             <button type="button" className="settings-action settings-primary" disabled={updating} onClick={() => void updateSoftware()}>{updating ? 'Updating…' : 'Check for updates'}</button>
-            {update.state === 'success' && <button type="button" className="settings-action settings-secondary" onClick={() => setConfirmReboot(true)}>Restart to finish</button>}
+            <button type="button" id="system-restart-pi" className="settings-action settings-secondary"
+              disabled={updating || modeChanging} onClick={() => setConfirmReboot(true)}>
+              {update.state === 'success' ? 'Restart to finish' : 'Restart Pi'}
+            </button>
             <div className="settings-device-info">
               <p className="settings-eyebrow">CONNECTION DETAILS</p>
               {addresses.length ? addresses.map(item => <p key={item.interface + item.address}><span>{item.interface}</span><span>{item.address}</span></p>) : <p>No network address</p>}

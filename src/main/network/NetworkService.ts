@@ -34,8 +34,47 @@ export type WifiConnectResult = {
   ipAddresses: IpAddress[]
 }
 
+export type WifiMode = 'carplay' | 'internet'
+export type WifiModeStatus = {
+  available: boolean
+  mode: WifiMode
+  connected: boolean
+  carSsid?: string
+  internetSsid?: string
+  message?: string
+  ipAddresses?: IpAddress[]
+}
+export type WifiModeResult = WifiModeStatus & { ok: boolean }
+
 /** NetworkManager bridge for the on-display Wi-Fi picker. */
 export class NetworkService {
+  async getWifiMode(): Promise<WifiModeStatus> {
+    if (process.platform !== 'linux' || process.env.ROUND_CARPLAY_DEPLOYMENT !== 'playport-pi' || !existsSync(PI_NETWORK_HELPER)) {
+      return { available: false, mode: 'internet', connected: false, message: 'Wi-Fi modes are available on the Raspberry Pi.' }
+    }
+    try {
+      const { stdout } = await execFileAsync('sudo', ['-n', PI_NETWORK_HELPER, 'status'], { timeout: 15_000, maxBuffer: 32 * 1024 })
+      return JSON.parse(stdout) as WifiModeStatus
+    } catch {
+      return { available: false, mode: 'internet', connected: false, message: 'Install the updated Pi network helper to enable Wi-Fi modes.' }
+    }
+  }
+
+  async setWifiMode(mode: string): Promise<WifiModeResult> {
+    if (mode !== 'carplay' && mode !== 'internet') throw new Error('Choose CarPlay or Internet mode')
+    if (process.platform !== 'linux' || process.env.ROUND_CARPLAY_DEPLOYMENT !== 'playport-pi') {
+      throw new Error('Wi-Fi modes are available on the Raspberry Pi')
+    }
+    return new Promise((resolve, reject) => {
+      const child = execFile('sudo', ['-n', PI_NETWORK_HELPER, 'mode'], { timeout: 120_000, maxBuffer: 32 * 1024 }, (error, stdout) => {
+        if (error) { reject(new Error('Could not change Wi-Fi mode. Check the connection and try again.')); return }
+        try { resolve(JSON.parse(stdout) as WifiModeResult) } catch { reject(new Error('Invalid Wi-Fi mode response')) }
+      })
+      child.stdin?.on('error', () => undefined)
+      child.stdin?.end(JSON.stringify({ mode }))
+    })
+  }
+
   async scanWifi(): Promise<NetworkSnapshot> {
     if (process.platform !== 'linux') {
       return {

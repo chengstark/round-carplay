@@ -24,6 +24,19 @@ speed OCR and the new maintenance flows still need target validation.
 
 ## Wi-Fi and updates
 
+Settings → Developer → **CarPlay mode** creates a private `clock-xxxxxx` Wi-Fi
+network on the Pi. The saved iPhone pairs over Bluetooth and joins that network
+for CarPlay, so driving does not depend on a home router. Choose **Internet
+mode** to stop CarPlay and return to the remembered Wi-Fi for updates or SSH; use Settings →
+Wi-Fi to select a different Internet network. Enable developer controls first.
+The selected mode survives a reboot. Changing mode briefly disconnects CarPlay
+and retains the phone's pairing and accessory identity. The first installation
+needs the updated privileged network helper and `dnsmasq-base`; see the
+[Pi deployment guide](deploy/pi/README.md).
+
+**Restart Pi** is always available under Settings → System and also appears in
+Developer settings. It asks for confirmation; no software update is required.
+
 Settings → **Big map default mode** switches between the full map dashboard
 (on, the default) and normal CarPlay (off). Normal CarPlay displays the complete
 main stream, including its native controls, inside the round screen with the

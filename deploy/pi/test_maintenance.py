@@ -22,10 +22,18 @@ network, update = load('network'), load('update')
 
 
 class NetworkTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        for name in ['MODE_FILE', 'INTERNET_MODE', 'PENDING_RESTART']:
+            mock = patch.object(network, name, root / name.lower())
+            mock.start(); self.addCleanup(mock.stop)
+
     def test_nmcli_escaping(self):
         self.assertEqual(network.fields(r'*:A\:B\\C:80:WPA2'), ['*', 'A:B\\C', '80', 'WPA2'])
 
-    def test_saved_network_reconnects_without_a_password_and_restarts_host(self):
+    def test_saved_network_reconnects_without_a_password_and_keeps_carplay_paused(self):
         with patch.object(network, 'active_uuid', return_value='old'), \
              patch.object(network, 'saved_profiles', return_value=[{'ssid': 'saved', 'uuid': 'saved-id'}]), \
              patch.object(network, 'nm') as nm, patch.object(network, 'run') as run, \
@@ -33,7 +41,7 @@ class NetworkTests(unittest.TestCase):
             self.assertTrue(network.connect({'ssid': 'saved'})['ok'])
         nm.assert_any_call('--wait', '30', 'connection', 'up', 'uuid', 'saved-id', 'ifname', 'wlan0')
         sync.assert_called_once_with(restart=False)
-        self.assertEqual(run.call_args.args[:3], ('systemctl', '--no-block', 'start'))
+        self.assertEqual(run.call_args.args[:3], ('systemctl', '--no-block', 'stop'))
 
     def test_failed_join_restores_previous_profile_and_never_places_password_in_arguments(self):
         calls = []

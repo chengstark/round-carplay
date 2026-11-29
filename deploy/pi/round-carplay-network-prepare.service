@@ -1,0 +1,14 @@
+[Unit]
+Description=Prepare the selected CarPlay Wi-Fi mode and phone transport
+After=NetworkManager.service bluetooth.service
+Wants=NetworkManager.service bluetooth.service
+Before=round-carplay-playport.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/round-carplay-network boot
+RemainAfterExit=yes
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

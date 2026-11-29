@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run upstream PR #4 pairing only after a dashboard button request."""
 import fcntl
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -10,12 +11,51 @@ import threading
 import time
 import ssl
 import urllib.request
+from device_name import device_name
 
 ROOT = Path.home() / '.local/share/round-carplay-pi'
 STATE = ROOT / 'state/phone.json'
 REQUEST = ROOT / 'state/phone-pair-request'
 HOLD = ROOT / 'state/phone-connect-hold'
 CONFIG = Path.home() / '.config/round-carplay-deploy/settings.json'
+PAIRING_SECONDS = 300
+
+
+@contextlib.contextmanager
+def pairing_visibility():
+    """Expose the powered adapter only during button-started enrollment.
+
+    Pairable lets a known phone authenticate; Discoverable lets it find the Pi.
+    The controller timeout also closes discovery if this worker is interrupted.
+    """
+    try:
+        import dbus
+    except ImportError as error:
+        raise RuntimeError('Bluetooth discovery needs the python3-dbus runtime.') from error
+    try:
+        bus = dbus.SystemBus()
+        objects = dbus.Interface(bus.get_object('org.bluez', '/'),
+                                 'org.freedesktop.DBus.ObjectManager').GetManagedObjects()
+        adapter = next((path for path, interfaces in objects.items()
+                        if interfaces.get('org.bluez.Adapter1', {}).get('Powered')), None)
+        if adapter is None:
+            raise RuntimeError('No powered Bluetooth adapter is available for pairing.')
+        properties = dbus.Interface(bus.get_object('org.bluez', adapter),
+                                    'org.freedesktop.DBus.Properties')
+    except dbus.DBusException as error:
+        raise RuntimeError('Cannot access Bluetooth discovery.') from error
+    try:
+        try:
+            properties.Set('org.bluez.Adapter1', 'DiscoverableTimeout', dbus.UInt32(PAIRING_SECONDS))
+            properties.Set('org.bluez.Adapter1', 'Discoverable', dbus.Boolean(True))
+        except dbus.DBusException as error:
+            raise RuntimeError('Cannot enable the Bluetooth pairing window.') from error
+        yield
+    finally:
+        try:
+            properties.Set('org.bluez.Adapter1', 'Discoverable', dbus.Boolean(False))
+        except dbus.DBusException as error:
+            print('Bluetooth discovery cleanup failed; controller timeout remains active: ' + str(error), flush=True)
 
 
 def status(state, message, **extra):
@@ -66,7 +106,9 @@ def run():
     last_connection_failed = False
     while True:
         try:
-            address = json.loads(CONFIG.read_text())['phone'].upper()
+            settings = json.loads(CONFIG.read_text())
+            name = device_name(settings)
+            address = settings['phone'].upper()
             if not re.fullmatch(r'(?:[0-9A-F]{2}:){5}[0-9A-F]{2}', address):
                 raise ValueError('Invalid configured phone address')
             bridge = ROOT / 'current/playport/linux/bt-bridge/bt-bridge'
@@ -83,7 +125,7 @@ def run():
                     elif HOLD.exists():
                         message = ('Pairing window ended before CarPlay connected. Tap Finish pairing to retry.'
                                    if last_failure else
-                                   'Bluetooth saved on the Pi. Tap Finish pairing, then select PlayPort on your iPhone.')
+                                   f'Bluetooth saved on the Pi. Tap Finish pairing, then select {name} on your iPhone.')
                     elif last_connection_failed:
                         message = 'CarPlay did not respond. Your saved Bluetooth pairing has been kept.'
                     else:
@@ -104,8 +146,8 @@ def run():
             # a target-only pairing window while its accessory listener waits.
             HOLD.touch(mode=0o600, exist_ok=True)
             last_failure = False
-            status('pairing', 'On your iPhone, select PlayPort in Bluetooth settings and approve the code.')
-            with subprocess.Popen([str(bridge), '--pair-window', address], stdout=subprocess.PIPE,
+            status('pairing', f'On your iPhone, select {name} in Bluetooth settings and approve the code.')
+            with pairing_visibility(), subprocess.Popen([str(bridge), '--pair-window', address], stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, text=True, bufsize=1,
                                   env={**os.environ, 'PLAYPORT_OUTBOUND_HOLD_FILE': str(HOLD)}) as process:
                 last = ''

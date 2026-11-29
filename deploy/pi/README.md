@@ -7,6 +7,38 @@ distribution; the Pi runs them directly. There is no prebuilt OS image yet.
 
 ## Status and target
 
+### Standalone car Wi-Fi and maintenance mode
+
+In Settings → Developer, enable developer controls and select **CarPlay mode**
+before driving. The Pi creates its own WPA2 network, named `clock-` plus the
+last six Pi serial digits, on 2.4 GHz channel 6 at `10.42.0.1/24`. The iPhone
+receives the network credentials through the existing Bluetooth/iAP handoff;
+do not forget or re-pair the phone just to switch modes. The router is not used
+in this mode. The generated passphrase and selected network are kept in
+root-only files outside app releases, and the selected mode persists at boot.
+
+Choose **Internet mode** in the same menu to stop the CarPlay host and reconnect
+the remembered Wi-Fi for updates and SSH. The dashboard explicitly displays
+“Internet mode — CarPlay paused”. Its systemd condition prevents background
+recovery or backend restarts from starting CarPlay on a home network. Settings
+→ Wi-Fi can choose a different Internet connection.
+Home-LAN SSH disconnects when moving into CarPlay mode. You can always return
+locally through the Developer menu without Ethernet. A failed mode activation
+attempts to restore the previous network. Initial acceptance tests should arm
+a timed return to Internet mode before switching, then verify active CarPlay
+while `wlan0` is an AP, followed by a standalone boot test.
+
+Existing installations need an installer refresh for the root-owned network
+helper, its two fixed `status`/`mode` sudo commands and `dnsmasq-base`; UI-only
+OTA does not replace root-owned maintenance code. The installer provisions
+these permissions. Do not copy `/etc/round-carplay/wifi-mode.json` or
+NetworkManager keyfiles into public packages. Other Wi-Fi accessories must
+also be provisioned for the Pi network to operate away from the home router.
+
+The kiosk uses execution-based service readiness and a 20-second launch timeout
+on its dedicated terminal. A blocked pre-exec terminal/session setup is retried
+automatically instead of leaving a permanently black display marked healthy.
+
 - Target: Raspberry Pi OS **Trixie, 64-bit**, on the Pi 3 B; SSH and Wi-Fi enabled.
 - Initial installation needs internet for Debian runtime packages. Boot and
   operation afterwards use local services and the configured Wi-Fi network.
@@ -19,8 +51,8 @@ distribution; the Pi runs them directly. There is no prebuilt OS image yet.
 - Current negotiation stays **512×512 map, 1024×1024 main, H.264, 60 fps**.
   Physical panel is 480×480. Preserve the **1280×960@60** HDMI mapping and the
   existing 4:3 CSS compensation. The installer does not change HDMI modes.
-- Use the existing external Wi-Fi for bring-up. A Pi-hosted hotspot and
-  simultaneous wireless CarPlay have not been validated.
+- External Wi-Fi remains available for maintenance; use the standalone
+  CarPlay mode for driving without a router.
 - The Pi launcher uses `--no-audio`: no advertised audio formats, audio resource
   ownership, or accepted audio stream ports. The Pi microphone is disabled.
   It also installs a WirePlumber 0.5 user configuration fragment disabling

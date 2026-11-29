@@ -24,6 +24,23 @@ if [[ ! -f "$PACKAGE/private/identity/offline-mfi/identity.pk8" && ! -f "$ROOT/p
   echo 'Private accessory identity is missing. Use the private bundle built on your Mac.' >&2
   exit 1
 fi
+PREBUILT_BRIDGE=0
+if python3 - "$PACKAGE/playport/linux/bt-bridge/bt-bridge" <<'PY'
+from pathlib import Path
+import struct
+import sys
+path = Path(sys.argv[1])
+header = path.read_bytes()[:20] if path.is_file() else b''
+sys.exit(0 if len(header) == 20 and header[:6] == b'\x7fELF\x02\x01' and
+         struct.unpack('<H', header[18:20])[0] == 183 else 1)
+PY
+then
+  PREBUILT_BRIDGE=1
+fi
+BUILD_PACKAGES=()
+if [[ "$PREBUILT_BRIDGE" == 0 ]]; then
+  BUILD_PACKAGES=(libbluetooth-dev build-essential cargo pkg-config libdbus-1-dev)
+fi
 sudo -v
 if [[ "${1:-}" == --offline ]]; then
   for command in cage chromium node java nmcli python3 tesseract curl rfkill iw; do
@@ -32,9 +49,9 @@ if [[ "${1:-}" == --offline ]]; then
 else
   sudo apt-get update
   sudo apt-get install --yes --no-install-recommends \
-    cage chromium nodejs openjdk-21-jre-headless bluez libbluetooth-dev build-essential cargo pkg-config libdbus-1-dev \
+    cage chromium nodejs openjdk-21-jre-headless bluez \
     python3 python3-dbus python3-gi tesseract-ocr tesseract-ocr-eng network-manager dbus-user-session \
-    libpam-systemd curl rfkill iw
+    libpam-systemd curl rfkill iw dnsmasq-base avahi-daemon libnss-mdns "${BUILD_PACKAGES[@]}"
 fi
 node -e 'if(Number(process.versions.node.split(".")[0])<20)process.exit(1)'
 java -version
@@ -64,15 +81,21 @@ VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["buil
 RELEASE="$ROOT/releases/$VERSION"
 mkdir -p "$RELEASE"
 cp -R "$PACKAGE/dashboard" "$PACKAGE/playport" "$PACKAGE/deploy" "$PACKAGE/manifest.json" "$RELEASE/"
-if [[ ! -x "$HOME/.cargo/bin/cargo" ]]; then
-  if [[ "${1:-}" == --offline ]]; then
-    echo 'Install Rust stable with rustup before an offline source installation.' >&2; exit 1
+if [[ -f "$PACKAGE/release.json" ]]; then cp "$PACKAGE/release.json" "$RELEASE/"; fi
+if [[ "$PREBUILT_BRIDGE" == 0 ]]; then
+  if [[ ! -x "$HOME/.cargo/bin/cargo" ]]; then
+    if [[ "${1:-}" == --offline ]]; then
+      echo 'Install Rust stable with rustup before an offline source installation.' >&2; exit 1
+    fi
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$ROOT/state/rustup-init.sh"
+    RUSTUP_INIT_SKIP_PATH_CHECK=yes sh "$ROOT/state/rustup-init.sh" -y --profile minimal --default-toolchain stable
   fi
-  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$ROOT/state/rustup-init.sh"
-  RUSTUP_INIT_SKIP_PATH_CHECK=yes sh "$ROOT/state/rustup-init.sh" -y --profile minimal --default-toolchain stable
+  export PATH="$HOME/.cargo/bin:$PATH"
+  bash "$RELEASE/playport/linux/bt-bridge/build.sh"
+else
+  echo 'Using verified prebuilt Linux ARM64 Bluetooth bridge; no Rust build needed.'
 fi
-export PATH="$HOME/.cargo/bin:$PATH"
-bash "$RELEASE/playport/linux/bt-bridge/build.sh"
+chmod 0755 "$RELEASE/playport/linux/bt-bridge/bt-bridge"
 chmod 0755 "$RELEASE/deploy/diagnose-connection.py"
 chmod 0755 "$RELEASE/playport/bin/server"
 if [[ ! -f "$CONFIG" ]]; then python3 "$RELEASE/deploy/launch.py" configure; fi
@@ -90,6 +113,8 @@ sudo systemctl unmask bluetooth.service
 sudo systemctl enable --now bluetooth.service
 sudo rfkill unblock bluetooth
 sudo bluetoothctl power on || true
+DEVICE_NAME="$(python3 "$RELEASE/deploy/launch.py" name)"
+sudo bluetoothctl system-alias "$DEVICE_NAME"
 sudo install -d -m 0755 /etc/round-carplay /etc/NetworkManager/conf.d
 sudo tee /etc/NetworkManager/conf.d/20-round-carplay-wifi-powersave.conf >/dev/null <<'EOF'
 [connection]
@@ -101,6 +126,8 @@ done
 printf '%s\n' "$KIOSK_USER" | sudo tee /etc/round-carplay/pi-user >/dev/null
 sudo install -d -m 0755 /usr/local/lib/round-carplay /etc/NetworkManager/dispatcher.d
 sudo install -m 0755 "$RELEASE/deploy/network.py" /usr/local/sbin/round-carplay-network
+sudo install -m 0644 "$RELEASE/deploy/round-carplay-network-prepare.service" /etc/systemd/system/round-carplay-network-prepare.service
+sudo systemctl enable round-carplay-network-prepare.service
 sudo install -m 0755 "$RELEASE/deploy/update.py" /usr/local/sbin/round-carplay-update
 sudo install -m 0644 "$RELEASE/deploy/update.py" /usr/local/lib/round-carplay/update.py
 sudo install -m 0755 "$RELEASE/deploy/cursor-seat.py" /usr/local/lib/round-carplay/cursor-seat.py
@@ -126,6 +153,8 @@ $KIOSK_USER ALL=(root) NOPASSWD: /usr/local/sbin/round-carplay-scan-wifi
 $KIOSK_USER ALL=(root) NOPASSWD: /usr/local/sbin/round-carplay-connect-wifi
 $KIOSK_USER ALL=(root) NOPASSWD: /usr/local/sbin/round-carplay-network scan
 $KIOSK_USER ALL=(root) NOPASSWD: /usr/local/sbin/round-carplay-network connect
+$KIOSK_USER ALL=(root) NOPASSWD: /usr/local/sbin/round-carplay-network status
+$KIOSK_USER ALL=(root) NOPASSWD: /usr/local/sbin/round-carplay-network mode
 $KIOSK_USER ALL=(root) NOPASSWD: /usr/local/sbin/round-carplay-update schedule
 $KIOSK_USER ALL=(root) NOPASSWD: /usr/bin/systemctl reboot
 $KIOSK_USER ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff
@@ -136,9 +165,11 @@ sudo visudo -cf /etc/sudoers.d/round-carplay-pi
 sudo tee /etc/systemd/system/round-carplay-playport.service >/dev/null <<EOF
 [Unit]
 Description=Round CarPlay PlayPort host
+ConditionPathExists=!/etc/round-carplay/internet-mode
 After=network-online.target bluetooth.service
 After=round-carplay-update-recover.service
-Wants=network-online.target bluetooth.service
+After=round-carplay-network-prepare.service
+Wants=network-online.target bluetooth.service round-carplay-network-prepare.service
 StartLimitIntervalSec=0
 [Service]
 User=$KIOSK_USER
@@ -220,6 +251,8 @@ Requires=round-carplay-backend.service
 Conflicts=getty@tty1.service display-manager.service
 StartLimitIntervalSec=0
 [Service]
+Type=exec
+TimeoutStartSec=20
 User=$KIOSK_USER
 PAMName=round-carplay-kiosk
 Environment="HOME=$HOME"
@@ -233,7 +266,9 @@ Restart=always
 RestartSec=3
 TimeoutStopSec=10
 TTYPath=/dev/tty1
-StandardInput=tty
+StandardInput=tty-force
+StandardOutput=journal
+StandardError=journal
 TTYReset=yes
 TTYVHangup=yes
 TTYVTDisallocate=yes
@@ -257,5 +292,5 @@ if ! sudo /usr/local/sbin/round-carplay-network sync; then
   echo 'Wi-Fi is not ready yet. Use the local Wi-Fi menu or sudo nmtui after installation.'
 fi
 sudo systemctl set-default graphical.target
-echo 'Installed current PlayPort + browser kiosk. Use Settings → CarPlay phone → Pair iPhone, then select PlayPort on the iPhone.'
+echo "Installed current PlayPort + browser kiosk. Select Settings → Developer → CarPlay mode, then use CarPlay phone → Pair iPhone and select $DEVICE_NAME on the iPhone."
 echo 'No reboot, display-mode change, phone re-pairing or brightness actuation was performed by this installer.'

@@ -78,7 +78,8 @@ test('standalone Pi backend: current UI/settings, authenticated PlayPort bridge,
     ...process.env, HOME: temporary, ROUND_CARPLAY_PORT: String(port), ROUND_CARPLAY_DEPLOYMENT: 'playport-pi',
     ROUND_CARPLAY_DATA_DIR: path.join(temporary, 'data'), ROUND_CARPLAY_UI_DIR: ui,
     PLAYPORT_WS_URL: `ws://127.0.0.1:${upstream.address().port}/ws?token=${token}`,
-    ROUND_CARPLAY_CURSOR_REFRESH_PATH: cursorRefresh
+    ROUND_CARPLAY_CURSOR_REFRESH_PATH: cursorRefresh,
+    ROUND_CARPLAY_INTERNET_MODE_FILE: path.join(temporary, 'internet-mode')
   }, stdio: ['ignore', 'pipe', 'pipe'] })
   let output = ''
   child.stdout.on('data', d => { output += d })
@@ -114,12 +115,25 @@ test('standalone Pi backend: current UI/settings, authenticated PlayPort bridge,
   writeFileSync(path.join(phoneState, 'phone.json'), JSON.stringify({ state: 'idle', message: 'Tap Pair iPhone' }))
   assert.equal((await fetch(base + '/api/phone', { method: 'POST', headers: { Origin: base } })).status, 200)
   assert.ok(statSync(path.join(phoneState, 'phone-pair-request')).isFile())
+  rmSync(path.join(phoneState, 'phone-pair-request'))
+  writeFileSync(path.join(phoneState, 'phone.json'), JSON.stringify({ state: 'paired', message: 'CarPlay connected.' }))
+  writeFileSync(path.join(temporary, 'internet-mode'), '')
+  assert.equal((await (await fetch(base + '/api/phone')).json()).state, 'paused', 'Internet mode must not expose stale connected state')
+  assert.equal((await fetch(base + '/api/phone', { method: 'POST', headers: { Origin: base } })).status, 409)
+  assert.equal(require('node:fs').existsSync(path.join(phoneState, 'phone-pair-request')), false)
+  rmSync(path.join(temporary, 'internet-mode'))
   const socket = io(base, { transports: ['websocket'], extraHeaders: { Origin: base } })
   t.after(() => socket.disconnect())
   await new Promise((resolve, reject) => { socket.once('connect', resolve); socket.once('connect_error', reject) })
   const rpc = (method, ...args) => new Promise(resolve => socket.emit('rpc', { method, args }, resolve))
   const settings = await rpc('settings.get')
   assert.equal(settings.ok, true)
+  const wifiMode = await rpc('network.getWifiMode')
+  assert.equal(wifiMode.ok, true)
+  assert.equal(typeof wifiMode.value.available, 'boolean')
+  const invalidMode = await rpc('network.setWifiMode', 'invalid-mode')
+  assert.equal(invalidMode.ok, false)
+  assert.match(invalidMode.error, /Choose CarPlay or Internet mode/)
   assert.equal(settings.value.bigmapDefaultMode, true, 'existing installations retain the big-map dashboard by default')
   const normalMode = await rpc('settings.save', { ...settings.value, bigmapDefaultMode: false })
   assert.equal(normalMode.value.bigmapDefaultMode, false)

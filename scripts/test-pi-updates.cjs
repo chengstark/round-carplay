@@ -12,7 +12,7 @@ loaded.filename = filename; loaded.paths = module.paths
 loaded._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
 }).outputText, filename)
-const { PiUpdateService, verifyRelease } = loaded.exports
+const { PiUpdateService, verifyRelease, carplayBusy } = loaded.exports
 const key = generateKeyPairSync('ed25519')
 const publicKey = key.publicKey.export({ type: 'spki', format: 'pem' }).toString()
 const bytes = Buffer.from('test-release-archive')
@@ -68,6 +68,9 @@ test('automatic update defers without downloading during a live CarPlay session'
   assert.equal(f.requests.length, 1)
   assert.equal(f.commands.length, 0)
   assert.ok(!fs.existsSync(path.join(f.root, 'pending-update.json')))
+})
+test('explicit Internet mode permits updates while the CarPlay host is intentionally stopped', async () => {
+  assert.equal(await carplayBusy(true), false)
 })
 test('phone connecting during staging defers activation', async t => {
   let calls = 0

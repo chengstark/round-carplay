@@ -29,6 +29,21 @@ export default function App(): React.JSX.Element {
   const [mapAvailable, setMapAvailable] = useState(false)
   const [mapDisplayOverride, setMapDisplayOverride] = useState<'map' | 'carplay' | null>(null)
   const [ocrSpeed, setOcrSpeed] = useState<SpeedReading>({ ...EMPTY_SPEED })
+  const [carplayPaused, setCarplayPaused] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    let timer: number | undefined
+    const poll = async () => {
+      try {
+        const mode = await window.carplay.network.getWifiMode()
+        if (active) setCarplayPaused(mode.available && mode.mode === 'internet')
+      } catch {}
+      if (active) timer = window.setTimeout(poll, 3_000)
+    }
+    void poll()
+    return () => { active = false; window.clearTimeout(timer) }
+  }, [])
 
   const backgroundColor = DEFAULT_BACKGROUND
   const bigmapDefaultMode = settings?.bigmapDefaultMode !== false
@@ -78,6 +93,7 @@ export default function App(): React.JSX.Element {
         data-display-mode={presentedBigmapMode ? 'bigmap-default-mode' : 'normal-carplay'}
         data-map-preview={mapDisplayOverride ?? 'default'} data-map-feed-available={mapAvailable}>
         <PlayPortSurface view={view} mapExpanded={mapDisplayOverride === 'map'}
+          carplayPaused={carplayPaused}
           bigmapDefaultMode={presentedBigmapMode} onSpeed={setOcrSpeed} onMapAvailable={mapAvailabilityChanged}
           mapPinchEnabled={mapAvailable && !settingsOpen && !cameraVisible && !clockOpen}
           mapPinchExpanded={mapExpanded} onMapPinch={changeMapPresentation} />

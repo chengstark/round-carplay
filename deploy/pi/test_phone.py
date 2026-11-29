@@ -1,10 +1,11 @@
 import importlib.util
+import contextlib
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 spec = importlib.util.spec_from_file_location('phone', Path(__file__).with_name('phone.py'))
 phone = importlib.util.module_from_spec(spec)
@@ -15,12 +16,62 @@ class EndLoop(Exception):
     pass
 
 
+class DiscoveryError(Exception):
+    pass
+
+
+class PairingVisibilityTests(unittest.TestCase):
+    def setUp(self):
+        self.dbus = MagicMock()
+        self.dbus.DBusException = DiscoveryError
+        self.dbus.UInt32.side_effect = int
+        self.dbus.Boolean.side_effect = bool
+        self.objects, self.properties = MagicMock(), MagicMock()
+        self.objects.GetManagedObjects.return_value = {
+            '/org/bluez/hci0': {'org.bluez.Adapter1': {'Powered': True}}
+        }
+        self.dbus.Interface.side_effect = [self.objects, self.properties]
+        modules = patch.dict('sys.modules', {'dbus': self.dbus})
+        modules.start()
+        self.addCleanup(modules.stop)
+
+    def test_pairing_is_visible_for_five_minutes_and_hidden_afterward(self):
+        with phone.pairing_visibility():
+            self.assertEqual(self.properties.Set.call_args_list, [
+                call('org.bluez.Adapter1', 'DiscoverableTimeout', 300),
+                call('org.bluez.Adapter1', 'Discoverable', True),
+            ])
+        self.properties.Set.assert_called_with('org.bluez.Adapter1', 'Discoverable', False)
+
+    def test_failed_native_pairing_also_closes_discovery(self):
+        with self.assertRaisesRegex(OSError, 'native bridge failed'):
+            with phone.pairing_visibility():
+                raise OSError('native bridge failed')
+        self.properties.Set.assert_called_with('org.bluez.Adapter1', 'Discoverable', False)
+
+    def test_visibility_failure_prevents_starting_pairing_and_attempts_cleanup(self):
+        self.properties.Set.side_effect = [None, DiscoveryError('rejected'), None]
+        with self.assertRaisesRegex(RuntimeError, 'Cannot enable'):
+            with phone.pairing_visibility():
+                self.fail('Pairing must not start when discovery fails')
+        self.properties.Set.assert_called_with('org.bluez.Adapter1', 'Discoverable', False)
+
+    def test_powered_off_adapter_reports_error(self):
+        self.objects.GetManagedObjects.return_value = {
+            '/org/bluez/hci0': {'org.bluez.Adapter1': {'Powered': False}}
+        }
+        with self.assertRaisesRegex(RuntimeError, 'No powered Bluetooth adapter'):
+            with phone.pairing_visibility():
+                self.fail('Pairing must not start with Bluetooth off')
+        self.properties.Set.assert_not_called()
+
+
 class PhoneTests(unittest.TestCase):
     def exercise(self, bonded, requested=False, connected=False, reported_pair=False, held=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             config = root / 'settings.json'
-            config.write_text(json.dumps({'phone': 'AA:BB:CC:DD:EE:FF'}))
+            config.write_text(json.dumps({'phone': 'AA:BB:CC:DD:EE:FF', 'deviceName': 'clock-123456'}))
             state = root / 'state/phone.json'
             request = root / 'request'
             hold = root / 'hold'
@@ -37,25 +88,31 @@ class PhoneTests(unittest.TestCase):
             with patch.multiple(phone, ROOT=root, STATE=state, CONFIG=config, REQUEST=request, HOLD=hold), \
                  patch.object(phone.subprocess, 'run', return_value=paired), \
                  patch.object(phone.subprocess, 'Popen', return_value=process) as start, \
+                 patch.object(phone, 'pairing_visibility', return_value=contextlib.nullcontext()) as visible, \
                  patch.object(phone, 'carplay_connected', return_value=connected), \
                  patch.object(phone.time, 'sleep', side_effect=EndLoop), \
                  patch.object(phone, 'status') as status:
                 with self.assertRaises(EndLoop):
                     phone.main()
                 if not requested:
+                    visible.assert_not_called()
                     start.assert_not_called()
                     self.assertEqual(hold.exists(), held, 'Startup must preserve a user-requested manual handoff')
                     self.assertEqual(status.call_args.args[0], ('enrolling' if held else 'paired') if bonded else 'idle')
                     if bonded:
                         self.assertEqual(status.call_args.args[1], 'CarPlay connected.' if connected else
-                                         'Bluetooth saved on the Pi. Tap Finish pairing, then select PlayPort on your iPhone.' if held else
+                                         'Bluetooth saved on the Pi. Tap Finish pairing, then select clock-123456 on your iPhone.' if held else
                                          'Bluetooth pairing saved. Waiting for CarPlay connection.')
                 elif bonded and not held:
+                    visible.assert_not_called()
                     start.assert_not_called()
                     self.assertFalse(request.exists())
                     self.assertFalse(hold.exists())
                     self.assertTrue(any(call.args[0] == 'connecting' for call in status.call_args_list))
                 else:
+                    visible.assert_called_once()
+                    self.assertTrue(any('select clock-123456 in Bluetooth settings' in call.args[1]
+                                        for call in status.call_args_list))
                     self.assertEqual(start.call_count, 1, 'A failure must wait for another press')
                     self.assertEqual(start.call_args.args[0][-2:], ['--pair-window', 'AA:BB:CC:DD:EE:FF'])
                     self.assertEqual(start.call_args.kwargs['env']['PLAYPORT_OUTBOUND_HOLD_FILE'], str(hold))

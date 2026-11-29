@@ -24,6 +24,7 @@ type Props = {
   native?: boolean
   bigmapDefaultMode?: boolean
   mapExpanded?: boolean
+  carplayPaused?: boolean
   onMapAvailable?: (available: boolean) => void
   mapPinchEnabled?: boolean
   mapPinchExpanded?: boolean
@@ -40,7 +41,7 @@ function appForView(view: PlayPortView): CarPlayApp | null {
 
 type TouchContact = Extract<ClientMessage, { type: 'touch' }>['contacts'][number]
 
-export default function PlayPortSurface({ view, native = false, bigmapDefaultMode = true, mapExpanded = false,
+export default function PlayPortSurface({ view, native = false, bigmapDefaultMode = true, mapExpanded = false, carplayPaused = false,
   onMapAvailable, onSpeed, mapPinchEnabled = false, mapPinchExpanded = false, onMapPinch }: Props): React.JSX.Element {
   const visibleView = mapExpanded ? 'map' : view
   const fullCarPlay = native || !bigmapDefaultMode
@@ -404,10 +405,10 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
           <span className="playport-speed-current"><strong>{speed.current ?? '--'}</strong><small>{speed.unit || 'mph'}</small></span>
         </aside>
       )}
-      {connection !== 'live' && (
+      {(carplayPaused || connection !== 'live') && (
         <div className="playport-connection" role="status">
-          <strong>{connection === 'connecting' ? 'Connecting to CarPlay' : 'Waiting for iPhone'}</strong>
-          {error && <span>{error}</span>}
+          <strong>{carplayPaused ? 'Internet mode' : connection === 'connecting' ? 'Connecting to CarPlay' : 'Waiting for iPhone'}</strong>
+          {carplayPaused ? <span>CarPlay is paused. Choose CarPlay mode in Settings → Developer.</span> : error && <span>{error}</span>}
         </div>
       )}
     </main>

@@ -382,6 +382,8 @@ app.whenReady().then(() => {
     networkService.connectWifi(ssid, password)
   )
   ipcMain.handle('network-get-ip-addresses', () => networkService.getIpAddresses())
+  ipcMain.handle('network-get-wifi-mode', () => networkService.getWifiMode())
+  ipcMain.handle('network-set-wifi-mode', (_event, mode: string) => networkService.setWifiMode(mode))
   ipcMain.handle('bluetooth-scan', () => bluetoothService.scan())
   ipcMain.handle('bluetooth-connect', (_event, address: string) => bluetoothService.connect(address))
   ipcMain.handle('bluetooth-disconnect', (_event, address: string) =>

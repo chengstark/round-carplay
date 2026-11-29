@@ -68,7 +68,9 @@ function installBrowserApi(): void {
       scanWifi: () => rpcWithTimeout(socket, 80_000, 'network.scanWifi'),
       connectWifi: (ssid, password) =>
         rpcWithTimeout(socket, 160_000, 'network.connectWifi', ssid, password),
-      getIpAddresses: () => rpc(socket, 'network.getIpAddresses')
+      getIpAddresses: () => rpc(socket, 'network.getIpAddresses'),
+      getWifiMode: () => rpcWithTimeout(socket, 20_000, 'network.getWifiMode'),
+      setWifiMode: (mode) => rpcWithTimeout(socket, 125_000, 'network.setWifiMode', mode)
     },
     bluetooth: {
       scan: () => rpcWithTimeout(socket, 30_000, 'bluetooth.scan'),

@@ -17,7 +17,13 @@ import urllib.request
 import ssl
 
 USER_FILE = Path('/etc/round-carplay/pi-user')
+INTERNET_MODE = Path('/etc/round-carplay/internet-mode')
 SERVICES = ['round-carplay-playport.service', 'round-carplay-backend.service', 'round-carplay-browser-kiosk.service']
+
+
+def service_active(name):
+    return subprocess.run(['systemctl', 'is-active', '--quiet', name],
+                          capture_output=True, timeout=5, check=False).returncode == 0
 
 
 def read_json(path):
@@ -177,12 +183,15 @@ def apply(root, account):
         data['previous'] = str(previous)
         write_json(pending, data)
     if data.get('automatic'):
-        try:
-            with urllib.request.urlopen('https://127.0.0.1:8080/api/status', timeout=2,
-                                        context=ssl._create_unverified_context()) as response:
-                idle = json.load(response).get('sessionActive') is False
-        except (OSError, ValueError):
-            idle = False
+        if INTERNET_MODE.exists():
+            idle = not service_active(SERVICES[0])
+        else:
+            try:
+                with urllib.request.urlopen('https://127.0.0.1:8080/api/status', timeout=2,
+                                            context=ssl._create_unverified_context()) as response:
+                    idle = json.load(response).get('sessionActive') is False
+            except (OSError, ValueError):
+                idle = False
         if not idle:
             with as_user(account):
                 pending.unlink()
@@ -201,6 +210,9 @@ def apply(root, account):
         healthy = False
         while time.monotonic() < deadline:
             if backend_health(4000, data['version']):
+                if INTERNET_MODE.exists() and not service_active(SERVICES[0]):
+                    healthy = True
+                    break
                 try:
                     with urllib.request.urlopen('https://127.0.0.1:8080/api/status', timeout=2,
                                                 context=ssl._create_unverified_context()) as response:
@@ -214,7 +226,10 @@ def apply(root, account):
             raise RuntimeError('Updated services did not become healthy')
         systemctl('start', SERVICES[2])
         time.sleep(5)
-        systemctl('is-active', '--quiet', *SERVICES)
+        required = SERVICES[1:] if INTERNET_MODE.exists() else SERVICES
+        systemctl('is-active', '--quiet', *required)
+        if INTERNET_MODE.exists() and service_active(SERVICES[0]):
+            raise RuntimeError('CarPlay must remain stopped in Internet mode')
         with as_user(account):
             write_json(root / 'update-result.json', {'state': 'success',
                        'message': 'Updated to v3 ' + data['version'], 'version': data['version']})

@@ -133,6 +133,10 @@ async function handleRpc(socket: Socket, request: RpcRequest): Promise<unknown> 
       return network.connectWifi(requireString(args[0], 'SSID'), requireString(args[1], 'password'))
     case 'network.getIpAddresses':
       return network.getIpAddresses()
+    case 'network.getWifiMode':
+      return network.getWifiMode()
+    case 'network.setWifiMode':
+      return network.setWifiMode(requireString(args[0], 'Wi-Fi mode'))
     case 'update.getStatus':
       if (isPiDeployment) return piUpdater.getStatus()
       return otaUpdater.isConfigured() ? otaUpdater.getStatus() : updater.getStatus()
@@ -173,6 +177,11 @@ function serveHttp(request: IncomingMessage, response: ServerResponse): void {
   if (url.pathname === '/api/phone' && isPiDeployment) {
     if (!isLocalOrigin(request.headers.origin) || !['GET', 'POST'].includes(request.method || '')) {
       response.writeHead(403).end(); return
+    }
+    if (existsSync(process.env.ROUND_CARPLAY_INTERNET_MODE_FILE || '/etc/round-carplay/internet-mode')) {
+      response.writeHead(request.method === 'POST' ? 409 : 200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+        .end(JSON.stringify({ state: 'paused', message: 'Internet mode: CarPlay is paused. Select CarPlay mode in Developer settings.' }))
+      return
     }
     const state = join(homedir(), '.local/share/round-carplay-pi/state')
     try {
