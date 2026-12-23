@@ -1,10 +1,18 @@
 # Local CarPlay speed OCR
 
+While parked, enable Show speedometer in [Google Maps on iOS](https://support.google.com/maps/answer/9356324?co=GENIE.Platform%3DiOS&hl=en)
+if available. Open Google Maps in normal CarPlay, start driving directions,
+then spread two fingers to expand the map. Double-tap to return to normal
+CarPlay. The extra card appears only on the full-circle map during active
+Google Maps guidance. It is supplemental and may lag or misread digits.
+Use the vehicle speedometer and posted road signs.
+
 The browser reads a small upper-right crop of the **main** Google Maps CarPlay
 stream, while the separate map stream remains the round background. It locates
 the sign/readout using neutral light/dark connected regions, removes the sign
-border, and builds three grayscale tiles: limit, current speed, unit. Tesseract
-reads a 480 × 120 image once per second, using one CPU thread. Only one request
+border, and builds separate grayscale tiles for the limit, speed and unit.
+Tesseract reads a 480 × 120 image as sparse text at most once per second,
+using one CPU thread. Only one request
 per viewer is in flight. No images are saved or sent outside localhost.
 
 On Raspberry Pi OS install the native engine and English data:
@@ -18,11 +26,13 @@ The backend uses `/usr/bin/tesseract` on Linux and
 override the executable path. No Swift, Python, ImageMagick or browser WASM is
 required at runtime.
 
-Words need 80% confidence; units, position and numeric ranges are checked.
-Two matching reads are required. Missing/changed reads clear the old value;
-values expire after three seconds without a read. A `--` stays unavailable.
-Current speed supplies the top HUD from OCR only; GPS is not used for this check.
-The map's speed box stays visible with `--` placeholders when readings are unavailable.
+Words need 80% confidence. The reader checks units, position and numeric
+ranges. Two consecutive samples must agree on the limit. Current speed
+needs two plausible readings in the same unit and can change between samples.
+The card shows the latest confirmed number independently for each field.
+Missing or ambiguous digits clear that field. Dashes never count as zero.
+Readings expire 2.5 seconds after capture even if frames stop arriving.
+The card hides when neither value is available. The reader never extrapolates.
 `/health` reports engine availability, completed reads and last OCR duration.
 
 This initial detector targets Google Maps' light rectangular speed-limit sign
@@ -32,4 +42,6 @@ the shared main stream, so the OCR values disappear until Maps is visible in
 that stream again. The reader does not switch apps or change routes.
 
 Run parser and detector checks with `node --test scripts/test-speed-ocr.cjs`.
-Real Pi CPU cost and moving-speed accuracy still require testing on the Pi.
+The CM4 replay covers parked frames and synthetic changing digits. Real
+moving-speed accuracy still needs validation. With detailed logging on,
+`speed.ocr.result` records detection flags and latency without the digits.

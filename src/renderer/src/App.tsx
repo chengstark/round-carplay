@@ -89,6 +89,7 @@ export default function App(): React.JSX.Element {
         data-display-mode={presentedBigmapMode ? 'bigmap-default-mode' : 'normal-carplay'}
         data-map-preview={mapDisplayOverride ?? 'default'} data-map-feed-available={mapAvailable}>
         <PlayPortSurface view={view} mapExpanded={mapDisplayOverride === 'map'}
+          mapVisible={mapVisible}
           carplayPaused={carplayPaused} onLiveChange={setCarplayLive}
           bigmapDefaultMode={presentedBigmapMode} onMapAvailable={mapAvailabilityChanged}
           mapPinchEnabled={mapAvailable && !settingsOpen && !cameraVisible && !clockOpen}

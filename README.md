@@ -94,8 +94,9 @@ out of the renderer. The current PlayPort CI source is captured in
 
 The full-circle map requests the middle quarter of the frame for the vehicle
 marker. The phone controls the final map layout. The dashboard shows the
-clock, turn guidance and trip details without scanning video for speed.
-Road signs drawn by the navigation app remain part of the map.
+clock, turn guidance and trip details. During Google Maps guidance, it can
+also [read the speed and posted limit locally](docs/speed-ocr.md) when
+Google Maps draws them on the main CarPlay screen.
 
 ## Licence
 

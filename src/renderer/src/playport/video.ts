@@ -26,7 +26,7 @@ export class PlayPortVideo {
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
-    private readonly onFrame: () => void,
+    private readonly onFrame: (frame: VideoFrame) => void,
     private readonly onError: (message: string) => void,
     private readonly requestKeyframe: () => void,
     private readonly shouldPaint: () => boolean = () => true
@@ -212,7 +212,7 @@ export class PlayPortVideo {
         // or uploading an invisible canvas at the source's full resolution.
         trace('video.frame.hidden', { stream: this.streamType, timestampUs: frame.timestamp, generation: this.generation })
         this.recoveryDelayMs = 250
-        if (frame.timestamp > this.freshAfterUs) this.onFrame()
+        if (frame.timestamp > this.freshAfterUs) this.onFrame(frame)
         return
       }
       // Resample the full frame at the canvas's displayed pixel size. Keeping
@@ -238,7 +238,7 @@ export class PlayPortVideo {
         this.requestRecoveryKeyframe()
         return
       }
-      if (frame.timestamp > this.freshAfterUs) this.onFrame()
+      if (frame.timestamp > this.freshAfterUs) this.onFrame(frame)
     } finally {
       frame.close()
     }

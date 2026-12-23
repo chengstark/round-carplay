@@ -55,3 +55,33 @@ test('finds neutral sign backgrounds, ignores colored map labels and circular co
   const square=image(); fill(square,145,60,35,35,[15,15,18])
   assert.equal(findSpeedBox(square),null)
 })
+
+test('confirms changing speeds independently of the limit, without holding the old number', () => {
+  const gate = new StableSpeedReading()
+  let t = 0
+  const read = (current, limit = null, unit = 'mph') => gate.accept({current, limit, unit}, t += 1000)
+  assert.equal(read(27).current, null)
+  assert.deepEqual(read(28), { current: 28, limit: null, unit: 'mph' })
+  assert.deepEqual(read(29, 35), { current: 29, limit: null, unit: 'mph' })
+  assert.deepEqual(read(31, 35), { current: 31, limit: 35, unit: 'mph' })
+  assert.deepEqual(read(null, 35), { current: null, limit: 35, unit: 'mph' })
+  assert.equal(read(32).current, null)
+  assert.equal(read(92).current, null, 'reject an implausible jump')
+  assert.equal(read(34).current, null)
+  assert.equal(read(36).current, 36)
+  assert.equal(read(37, null, 'km/h').current, null)
+  assert.equal(read(40, null, 'km/h').current, 40)
+  t += 3000
+  assert.equal(read(40, null, 'km/h').current, null, 'do not confirm stale samples')
+  gate.reset()
+  assert.equal(read(0).current, null)
+  assert.equal(read(0).current, 0)
+})
+test('rejects split digits, tile overlap and uncertain units independently of a good sign', () => {
+  const parse = (...tokens) => parseSpeedTiles([word('35', .1), ...tokens, word('mph', .78)], true)
+  assert.equal(parse(word('3', .34),word('8', .5, .2)).current,null)
+  assert.equal(parse(word('38', .32)).current,null)
+  assert.equal(parse(word('00', .45)).current,null)
+  assert.equal(parse(word('38', .45)).current,38)
+  assert.deepEqual(parseSpeedTiles([word('32',.45),word('mph',.78,.3)],false), EMPTY_SPEED)
+})

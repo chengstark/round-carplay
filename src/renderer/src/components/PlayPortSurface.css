@@ -162,6 +162,33 @@
 .playport-guidance strong:empty { display: none; }
 .playport-guidance span span { max-width: 45cqw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #dfe4de; font-size: 2.6cqw; }
 
+.map-speed {
+  position: absolute;
+  z-index: 3;
+  top: 33%;
+  right: 8%;
+  display: flex;
+  gap: 1cqw;
+  padding: 0.8cqw;
+  border-radius: 2.3cqw;
+  background: rgba(6, 16, 20, .92);
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.map-speed span {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 0.5cqw;
+  min-width: 8cqw;
+  padding: 1cqw;
+}
+.map-speed strong { font-size: 5cqw; }
+.map-speed small { font-size: 2.2cqw; font-weight: 650; }
+.map-limit { background: #f4f5ec; color: #101a17; border-radius: 1.6cqw; }
+.map-limit small { font-size: 1.8cqw; letter-spacing: .05em; }
+
 .navigation-trip {
   position: absolute;
   z-index: 3;

@@ -14,29 +14,47 @@ export function parseSpeedTiles(words: SpeedOcrWord[], hasLimit: boolean): Speed
   if (units.length !== 1) return { ...EMPTY_SPEED }
   const u = units[0]
   const unit: SpeedUnit = /^mph$/i.test(u.text.trim()) ? 'mph' : 'km/h'
-  const numbers = trusted.filter(w => /^\d{1,3}$/.test(w.text))
-  const limits = numbers.filter(w => hasLimit && center(w) < 1 / 3 && Number(w.text) >= 5 &&
-    Number(w.text) <= (unit === 'mph' ? 100 : 160))
-  const speeds = numbers.filter(w => center(w) >= 1 / 3 && center(w) < 2 / 3 &&
-    Number(w.text) <= (unit === 'mph' ? 160 : 260))
+  // Reject split numbers, partial digits and text that crosses into another tile.
+  const numericTile = (index: number, min: number, max: number) => {
+    const matches = words.filter(w => center(w) >= index / 3 && center(w) < (index + 1) / 3)
+    const w = matches[0]
+    if (matches.length !== 1 || !trusted.includes(w) || !/^(0|[1-9]\d{0,2})$/.test(w.text) ||
+        w.x < index / 3 || w.x + w.width > (index + 1) / 3) return null
+    const value = Number(w.text)
+    return value >= min && value <= max ? value : null
+  }
   return {
-    limit: limits.length === 1 ? Number(limits[0].text) : null,
-    current: speeds.length === 1 ? Number(speeds[0].text) : null,
+    limit: hasLimit ? numericTile(0, 5, unit === 'mph' ? 100 : 160) : null,
+    current: numericTile(1, 0, unit === 'mph' ? 160 : 260),
     unit,
   }
 }
 
-/** Values need two matching reads. Missing/changed values disappear immediately; no stale sign. */
+export const MAX_SAMPLE_AGE_MS = 2500
+
+/** Confirm signs exactly. For speed, require two nearby readings in the same unit. */
 export class StableSpeedReading {
   private previous: SpeedReading = { ...EMPTY_SPEED }
-  accept(next: SpeedReading): SpeedReading {
+  private lastAt = -Infinity
+
+  accept(next: SpeedReading, sampledAt = performance.now()): SpeedReading {
+    const elapsed = sampledAt - this.lastAt
+    const consistent = elapsed >= 0 && elapsed < MAX_SAMPLE_AGE_MS && next.unit != null &&
+      next.unit === this.previous.unit
+    // Allow changing digits during acceleration and braking. Never extrapolate.
+    const maxChange = (next.unit === 'mph' ? 12 : 20) * Math.min(1.5, elapsed / 1000) + 1
     const result = {
       unit: next.unit,
-      limit: next.unit === this.previous.unit && next.limit === this.previous.limit ? next.limit : null,
-      current: next.unit === this.previous.unit && next.current === this.previous.current ? next.current : null,
+      limit: consistent && next.limit === this.previous.limit ? next.limit : null,
+      current: consistent && next.current != null && this.previous.current != null &&
+        Math.abs(next.current - this.previous.current) <= maxChange ? next.current : null,
     }
+    this.lastAt = sampledAt
     this.previous = { ...next }
     return result
   }
-  reset(): void { this.previous = { ...EMPTY_SPEED } }
+  reset(): void {
+    this.previous = { ...EMPTY_SPEED }
+    this.lastAt = -Infinity
+  }
 }

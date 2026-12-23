@@ -13,6 +13,9 @@ import { MapFeedAvailability } from '../playport/mapFeed'
 import { MapDoubleTap, MapPinchGesture } from '../playport/mapGesture'
 import { AppLaunch, type AppLaunchState } from '../playport/appLaunch'
 import NavigationTrip from './NavigationTrip'
+import { navigationApp } from '../playport/navigation'
+import { SpeedReader } from '../playport/speedReader'
+import { EMPTY_SPEED, type SpeedReading } from '../../../shared/speedOcr'
 import './PlayPortSurface.css'
 import { trace, diagnosticPageId } from '../diagnostics'
 
@@ -23,6 +26,7 @@ type Props = {
   native?: boolean
   bigmapDefaultMode?: boolean
   mapExpanded?: boolean
+  mapVisible?: boolean
   carplayPaused?: boolean
   onLiveChange?: (live: boolean) => void
   onMapAvailable?: (available: boolean) => void
@@ -40,7 +44,7 @@ function appForView(view: PlayPortView): CarPlayApp | null {
 
 type TouchContact = Extract<ClientMessage, { type: 'touch' }>['contacts'][number]
 
-export default function PlayPortSurface({ view, native = false, bigmapDefaultMode = true, mapExpanded = false, carplayPaused = false,
+export default function PlayPortSurface({ view, native = false, bigmapDefaultMode = true, mapExpanded = false, mapVisible = false, carplayPaused = false,
   onLiveChange, onMapAvailable, mapPinchEnabled = false, mapPinchExpanded = false, onMapPinch }: Props): React.JSX.Element {
   const visibleView = mapExpanded ? 'map' : view
   const fullCarPlay = native || !bigmapDefaultMode
@@ -106,6 +110,20 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
   useEffect(() => { trace('player.presentation', { view: visibleView, fullCarPlay, mapExpanded }) }, [visibleView, fullCarPlay, mapExpanded])
   const [error, setError] = useState('')
   const [vehicle, setVehicle] = useState<VehicleUiSnapshot | null>(null)
+  const [speed, setSpeed] = useState<SpeedReading>(EMPTY_SPEED)
+  const speedReader = useRef<SpeedReader | null>(null)
+  const readSpeed = mapVisible && !fullCarPlay && visibleView === 'map' && !carplayPaused &&
+    connection === 'live' && vehicle?.navigation?.active === true &&
+    navigationApp(vehicle.navigation.sourceName) === 'google-maps'
+  useEffect(() => {
+    if (!readSpeed) return
+    const reader = new SpeedReader(setSpeed)
+    speedReader.current = reader
+    return () => {
+      speedReader.current = null
+      reader.reset()
+    }
+  }, [readSpeed])
   const mapAvailabilityOutput = useRef(onMapAvailable)
   mapAvailabilityOutput.current = onMapAvailable
 
@@ -136,9 +154,10 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
     )
     const mainVideo = new PlayPortVideo(
       mainCanvas.current,
-      () => {
+      frame => {
         if (fullCarPlayRef.current) setConnection('live')
         appLauncher.current?.frame()
+        if (sessionActive.current) speedReader.current?.frame(frame)
       },
       setError,
       requestKeyframe
@@ -171,7 +190,7 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
             if (message.type === 'hello' || message.type === 'session') {
               sessionActive.current = message.sessionActive === true
               mapAvailability.session(sessionActive.current)
-              if (!sessionActive.current) { resetApp(); cancelTouch() }
+              if (!sessionActive.current) { speedReader.current?.reset(); resetApp(); cancelTouch() }
               else {
                 const app = appForView(currentView.current)
                 if (app) launchApp(app)
@@ -182,6 +201,7 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
             }
             if (message.type === 'bridge' && message.sessionActive === false) {
               sessionActive.current = false
+              speedReader.current?.reset()
               cancelTouch()
               mapAvailability.session(false)
               resetApp()
@@ -198,6 +218,7 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
         switch (message.kind) {
           case 'screen-active':
             if (message.streamType === MAP_SCREEN_STREAM) mapAvailability.stream(message.active)
+            if (!message.active) speedReader.current?.reset()
             break
           case 'video-config':
             if (message.streamType === MAP_SCREEN_STREAM) mapVideo.configure(message)
@@ -225,6 +246,7 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
         if (socket.current === next) socket.current = null
         if (stopped) return
         sessionActive.current = false
+        speedReader.current?.reset()
         cancelTouch()
         mapAvailability.session(false)
         resetApp()
@@ -394,6 +416,16 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
       </nav>}
       {!fullCarPlay && visibleView === 'map' && <Guidance navigation={vehicle?.navigation} />}
       {!fullCarPlay && visibleView === 'map' && connection === 'live' && <NavigationTrip navigation={vehicle?.navigation} />}
+      {readSpeed && speed.unit && (speed.current != null || speed.limit != null) && (
+        <aside className="map-speed" aria-label="Google Maps speed">
+          {speed.limit != null && <span className="map-limit" aria-label={`Speed limit ${speed.limit} ${speed.unit}`}>
+            <small>LIMIT</small><strong>{speed.limit}</strong>
+          </span>}
+          {speed.current != null && <span aria-label={`Current speed ${speed.current} ${speed.unit}`}>
+            <strong>{speed.current}</strong><small>{speed.unit}</small>
+          </span>}
+        </aside>
+      )}
       {(carplayPaused || connection !== 'live') && (
         <div className="playport-connection" role="status">
           <strong>{carplayPaused ? 'Internet mode' : connection === 'connecting' ? 'Connecting to CarPlay' : 'Waiting for iPhone'}</strong>

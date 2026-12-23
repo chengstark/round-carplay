@@ -24,7 +24,8 @@ export class SpeedOcrService {
     this.lastStarted = Date.now()
     try {
       const output = await new Promise<string>((resolveOutput, reject) => {
-        const child = spawn(this.command, ['stdin', 'stdout', '-l', 'eng', '--psm', '6', 'tsv'], {
+        // Sparse text keeps the three separated tiles independent, even without a limit.
+        const child = spawn(this.command, ['stdin', 'stdout', '-l', 'eng', '--psm', '11', 'tsv'], {
           stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, OMP_THREAD_LIMIT: '1' }
         })
         let stdout = '', stderr = ''
