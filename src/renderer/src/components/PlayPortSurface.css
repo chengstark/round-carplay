@@ -195,13 +195,6 @@
 .navigation-trip-remaining > span:not(.navigation-trip-separator) { white-space: nowrap; }
 .navigation-trip-separator { color: #93a297; }
 
-.playport-speed-box { position: absolute; z-index: 3; right: 15%; top: 24%; display: flex; gap: 1.2cqw; align-items: center; padding: .7cqw; border-radius: 1.6cqw; background: #0b1719; pointer-events: none; font-variant-numeric: tabular-nums; }
-.playport-speed-limit { display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 7.8cqw; padding: .8cqw; border: .3cqw solid #152018; border-radius: 1.1cqw; background: #f1f2e7; color: #142019; }
-.playport-speed-limit small { font-size: 1.45cqw; font-weight: 700; }
-.playport-speed-limit strong, .playport-speed-current strong { font-size: 4.3cqw; line-height: 1.1; }
-.playport-speed-current { display: flex; flex-direction: column; align-items: center; padding: .5cqw; }
-.playport-speed-current small { font-size: 1.8cqw; }
-
 .playport-content {
   position: absolute;
   inset: 0;

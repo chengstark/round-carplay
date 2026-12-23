@@ -10,7 +10,6 @@ import PorscheClock from './components/clock/PorscheClock'
 import SystemMenu from './components/SystemMenu'
 import { useCarplayStore, useStatusStore } from './store/store'
 import { updateCameras } from './utils/cameraDetection'
-import { EMPTY_SPEED, type SpeedReading } from '../../shared/speedOcr'
 import './Dashboard.css'
 
 const DEFAULT_BACKGROUND = '#000000'
@@ -28,7 +27,6 @@ export default function App(): React.JSX.Element {
   const [mapControlsOpen, setMapControlsOpen] = useState(false)
   const [mapAvailable, setMapAvailable] = useState(false)
   const [mapDisplayOverride, setMapDisplayOverride] = useState<'map' | 'carplay' | null>(null)
-  const [ocrSpeed, setOcrSpeed] = useState<SpeedReading>({ ...EMPTY_SPEED })
   const [carplayPaused, setCarplayPaused] = useState(false)
   const [carplayLive, setCarplayLive] = useState(false)
 
@@ -53,9 +51,6 @@ export default function App(): React.JSX.Element {
   const mapExpanded = presentedBigmapMode && presentedView === 'map'
   const cameraVisible = cameraOpen || reverse
   const mapVisible = (presentedView === 'map' || !presentedBigmapMode) && !cameraVisible && !clockOpen && !settingsOpen
-  const speedMph = ocrSpeed.current == null ? null :
-    ocrSpeed.unit === 'km/h' ? ocrSpeed.current / 1.609344 : ocrSpeed.current
-
   const mapAvailabilityChanged = useCallback((available: boolean) => {
     setMapAvailable(available)
     if (!available) setMapDisplayOverride(null)
@@ -95,18 +90,13 @@ export default function App(): React.JSX.Element {
         data-map-preview={mapDisplayOverride ?? 'default'} data-map-feed-available={mapAvailable}>
         <PlayPortSurface view={view} mapExpanded={mapDisplayOverride === 'map'}
           carplayPaused={carplayPaused} onLiveChange={setCarplayLive}
-          bigmapDefaultMode={presentedBigmapMode} onSpeed={setOcrSpeed} onMapAvailable={mapAvailabilityChanged}
+          bigmapDefaultMode={presentedBigmapMode} onMapAvailable={mapAvailabilityChanged}
           mapPinchEnabled={mapAvailable && !settingsOpen && !cameraVisible && !clockOpen}
           mapPinchExpanded={mapExpanded} onMapPinch={changeMapPresentation} />
 
         {(presentedBigmapMode || !carplayLive || carplayPaused) && !settingsOpen && !cameraVisible && !clockOpen && (
-          <header className="top-hud" aria-label="Time and speed">
+          <header className="top-hud" aria-label="Time">
             <time>{time.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time>
-            <span className="top-hud-divider" aria-hidden="true" />
-            <span className="speed-value">
-              {speedMph != null ? Math.round(speedMph) : '--'}
-              <small>MPH</small>
-            </span>
           </header>
         )}
 
@@ -131,10 +121,6 @@ export default function App(): React.JSX.Element {
                 setMapDisplayOverride(null)
                 setView('map')
                 setMapControlsOpen(false)
-              }}
-              gpsSmoothing={settings?.gpsSmoothing ?? 0.55}
-              onGpsSmoothingChange={(gpsSmoothing) => {
-                if (settings) saveSettings({ ...settings, gpsSmoothing })
               }}
               onClose={() => setSettingsOpen(false)}
             />

@@ -125,13 +125,6 @@
 .settings-field { display: block; font-size: 3.3cqw; margin-bottom: 2cqw; }
 .settings-field span { display: block; margin-bottom: 1.5cqw; }
 .settings-field input { width: 100%; min-height: 12cqw; border: .35cqw solid #6d7d5e; background: #080d08; color: #fff; border-radius: 2.5cqw; padding: 2cqw 3cqw; font-size: 3.8cqw; }
-.settings-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.5cqw; }
-.settings-presets .settings-preset { min-height: 14cqw; padding: 2cqw .5cqw; margin-bottom: 0; font-size: 2.9cqw !important; }
-.settings-preset[aria-pressed='true'] { background: #d9f58f; color: #172013; border-color: #d9f58f; }
-.settings-stepper { display: flex; align-items: center; justify-content: space-between; gap: 3cqw; margin: 4cqw 0; }
-.settings-stepper button { width: 13cqw; height: 13cqw; border: .35cqw solid #536345; background: #20291f; color: #f1f2eb; border-radius: 50%; font-size: 7cqw; }
-.settings-stepper output { font-size: 8cqw; font-weight: 600; font-variant-numeric: tabular-nums; }
-.settings-stepper output small { font-size: 3.3cqw; margin-left: 1cqw; color: #b6bfae; }
 .settings-device-info { margin-top: 5cqw; padding-top: 4cqw; border-top: .3cqw solid #45513f; }
 .settings-device-info > p:not(.settings-eyebrow) { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 1cqw; font-size: 3cqw; color: #c0c9b9; font-variant-numeric: tabular-nums; }
 .settings-brightness { flex: none; }

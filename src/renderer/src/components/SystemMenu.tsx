@@ -6,29 +6,26 @@ import './SystemMenu.css'
 import { readDeveloperControls, saveDeveloperControls } from '../developerControls'
 import { switchWifiModeConfirmed } from '../wifiModeSwitch'
 
-type Page = 'home' | 'wifi' | 'gps' | 'system' | 'developer'
+type Page = 'home' | 'wifi' | 'system' | 'developer'
 type Props = {
   bigmapDefaultMode: boolean
   onBigmapDefaultModeChange(value: boolean): void
-  gpsSmoothing: number
-  onGpsSmoothingChange(value: number): void
   onClose(): void
 }
-const titles: Record<Page, string> = { home: 'Settings', wifi: 'Wi-Fi', gps: 'Speed display', system: 'System', developer: 'Developer' }
+const titles: Record<Page, string> = { home: 'Settings', wifi: 'Wi-Fi', system: 'System', developer: 'Developer' }
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error)
 
-export function SettingsIcon({ name }: { name: 'back' | 'wifi' | 'gps' | 'system' | 'next' }): React.JSX.Element {
+export function SettingsIcon({ name }: { name: 'back' | 'wifi' | 'system' | 'next' }): React.JSX.Element {
   const paths = {
     back: 'M15 5l-7 7 7 7',
     next: 'M9 5l7 7-7 7',
     wifi: 'M3 9a15 15 0 0 1 18 0M6 13a10 10 0 0 1 12 0M9 17a5 5 0 0 1 6 0M12 21h.01',
-    gps: 'M4 17a9 9 0 1 1 16 0M12 13l5-5M5 20h14M12 13h.01',
     system: 'M12 3v8M6 5a9 9 0 1 0 12 0'
   }
   return <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]} /></svg>
 }
 
-export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChange, gpsSmoothing, onGpsSmoothingChange, onClose }: Props): React.JSX.Element {
+export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChange, onClose }: Props): React.JSX.Element {
   const [page, setPage] = useState<Page>('home')
   const [developer, setDeveloper] = useState(readDeveloperControls)
   const changeDeveloper = (value: typeof developer) => {
@@ -46,7 +43,6 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
   const [scanning, setScanning] = useState(false)
   const [connecting, setConnecting] = useState(false)
   const [message, setMessage] = useState('')
-  const [smoothing, setSmoothing] = useState(gpsSmoothing)
   const [update, setUpdate] = useState<SystemUpdateStatus>({ state: 'idle', message: 'Your dashboard software' })
   const [confirmReboot, setConfirmReboot] = useState(false)
   const [rebooting, setRebooting] = useState(false)
@@ -112,7 +108,6 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
     return () => previous?.focus()
   }, [])
 
-  useEffect(() => setSmoothing(gpsSmoothing), [gpsSmoothing])
   useEffect(() => {
     let active = true
     const remove = window.carplay.update.onStatus(value => { if (active) setUpdate(value) })
@@ -141,11 +136,6 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
     else if (selected) { setSelected(null); setPassword(''); setShowPassword(false); setMessage('') }
     else if (page === 'home') onClose()
     else { setPage('home'); setMessage('') }
-  }
-  const changeSmoothing = (value: number) => {
-    const next = Math.round(Math.max(0, Math.min(0.9, value)) * 100) / 100
-    setSmoothing(next)
-    onGpsSmoothingChange(next)
   }
   const connect = async () => {
     if (!selected || connecting) return
@@ -227,7 +217,6 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
           <nav className="settings-categories" aria-label="Settings sections">
             {([
               { id: 'wifi', label: 'Wi-Fi', detail: 'Network connection', icon: 'wifi' },
-              { id: 'gps', label: 'Speed display', detail: 'Response & smoothing', icon: 'gps' },
               { id: 'system', label: 'System', detail: 'Updates & device info', icon: 'system' },
               { id: 'developer', label: 'Developer', detail: 'Testing controls', icon: 'system' }
             ] as const).map(item => (
@@ -265,21 +254,6 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
             {!scanning && !networks.length && available !== false && <p className="settings-note">No networks found. Try scanning again.</p>}
           </>}
           {message && <p className="settings-note" role="status">{message}</p>}
-        </>}
-
-        {page === 'gps' && <>
-          <p className="settings-description">Choose how quickly your speed readout responds.</p>
-          <div className="settings-presets">
-            {([{ label: 'Responsive', value: 0.25 }, { label: 'Balanced', value: 0.55 }, { label: 'Smooth', value: 0.8 }]).map(preset => (
-              <button type="button" className="settings-action settings-preset" key={preset.label} aria-pressed={Math.abs(smoothing - preset.value) < 0.001} onClick={() => changeSmoothing(preset.value)}>{preset.label}</button>
-            ))}
-          </div>
-          <div className="settings-stepper" aria-label="GPS smoothing">
-            <button type="button" aria-label="Reduce GPS smoothing" disabled={smoothing <= 0} onClick={() => changeSmoothing(smoothing - 0.05)}>−</button>
-            <output aria-live="polite">{Math.round(smoothing * 100)}<small>%</small></output>
-            <button type="button" aria-label="Increase GPS smoothing" disabled={smoothing >= 0.9} onClick={() => changeSmoothing(smoothing + 0.05)}>+</button>
-          </div>
-          <p className="settings-note">Less smoothing reacts faster. More smoothing steadies the readout.</p>
         </>}
 
         {page === 'developer' && <>

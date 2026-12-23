@@ -110,7 +110,7 @@ test('hidden map frames keep decoding without painting and reveal the next delta
   const canvas = { width: 480, height: 480, clientWidth: 0, clientHeight: 0,
     getContext() { assert.ok(paint, 'hidden map must not acquire a drawing context'); return { drawImage() { drawn++ } } } }
   const player = new PlayPortVideo(canvas, () => ready++, error => assert.equal(error, ''),
-    () => requests++, undefined, () => paint)
+    () => requests++, () => paint)
   t.after(() => player.close())
   player.configure({ codec: 1, width: 1024, height: 1024, codecData: new Uint8Array(), streamType: 111 })
   const frame = keyframe => {

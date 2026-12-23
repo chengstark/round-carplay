@@ -19,8 +19,8 @@ phone pairing and private controller/network settings stay on the device and
 are excluded from public update packages.
 
 Physical Pi testing established a live phone session and visible dashboard.
-Connection reliability, round-screen touch/geometry, audio, camera, moving
-speed OCR and the new maintenance flows still need target validation.
+Connection reliability, round-screen touch/geometry, audio, camera and the new
+maintenance flows still need target validation.
 
 ## Wi-Fi and updates
 
@@ -92,9 +92,10 @@ your local host endpoint/token to connect a phone; the backend keeps the token
 out of the renderer. The current PlayPort CI source is captured in
 [vendor](vendor/README.md); refresh that snapshot when the active host changes.
 
-Unavailable navigation/speed data remains absent or `--`; the UI does not invent
-values. Current speed uses local OCR of the native Google Maps stream rather
-than requiring a separate phone app. Real moving-value accuracy is unverified.
+The full-circle map requests the middle quarter of the frame for the vehicle
+marker. The phone controls the final map layout. The dashboard shows the
+clock, turn guidance and trip details without scanning video for speed.
+Road signs drawn by the navigation app remain part of the map.
 
 ## Licence
 

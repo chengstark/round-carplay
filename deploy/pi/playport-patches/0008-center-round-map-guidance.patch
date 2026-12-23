@@ -1,0 +1,57 @@
+--- a/protocol/src/main/java/com/shilapi/xcertplay/airplay/CarPlayClusterDisplay.kt
++++ b/protocol/src/main/java/com/shilapi/xcertplay/airplay/CarPlayClusterDisplay.kt
+@@ -74,3 +74,3 @@
+         val safeArea = if (roundSafeArea) {
+-            AirPlaySafeArea.toInsets(
++            val circle = AirPlaySafeArea.toInsets(
+                 mapping = AirPlaySafeArea.largestInscribedEllipse(widthPixels, heightPixels),
+@@ -81,2 +81,11 @@
+             )
++            // Maps can put the vehicle near either edge of the inscribed square,
++            // clipping the street label against the lower arc. Request the middle
++            // quarter for guidance while keeping the full map and vertical range.
++            if (content == Content.MAP) {
++                val side = width * 3 / 8
++                circle.copy(left = side, right = side)
++            } else {
++                circle
++            }
+         } else {
+--- a/protocol/src/test/java/com/shilapi/xcertplay/airplay/CarPlayClusterDisplayTest.kt
++++ b/protocol/src/test/java/com/shilapi/xcertplay/airplay/CarPlayClusterDisplayTest.kt
+@@ -83,4 +83,30 @@
+     @Test
+-    fun roundClusterUsesTheCircleInscribedSafeArea() {
++    fun roundMapRequestsCenteredGuidanceInTheFullFrame() {
+         val cluster = CarPlayClusterDisplay.config(
++            512, 512, scalePercent = 100, roundSafeArea = true, showSpeedLimit = true,
++        )
++        val info = AirPlayInfoPlist.build(
++            AirPlayConfig(
++                deviceName = "test", deviceId = "02:00:00:00:00:02",
++                btMac = "02:00:00:00:00:02", sourceVersion = "366.0",
++                main = AirPlayDisplayConfig(widthPixels = 512, heightPixels = 512),
++                cluster = cluster,
++            ),
++        )
++        val alt = (info["displays"] as List<*>)[1] as Map<*, *>
++        val view = (alt["viewAreas"] as List<*>).single() as Map<*, *>
++        assertEquals(111, alt["type"])
++        assertEquals(512, view["widthPixels"])
++        assertEquals(512, view["heightPixels"])
++        val safe = view["safeArea"] as Map<*, *>
++        assertEquals(192, safe["originXPixels"])
++        assertEquals(128, safe["widthPixels"])
++        assertEquals(75, safe["originYPixels"])
++        assertEquals(362, safe["heightPixels"])
++        assertEquals(true, safe["drawUIOutsideSafeArea"])
++    }
++
++    @Test
++    fun roundTurnCardUsesTheCircleInscribedSafeArea() {
++        val cluster = CarPlayClusterDisplay.config(
+             480,
+@@ -88,2 +114,3 @@
+             scalePercent = 100,
++            content = CarPlayClusterDisplay.Content.TURN_CARD,
+             roundSafeArea = true,
