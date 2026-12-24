@@ -1,7 +1,7 @@
 // The assembled clock. Two variants share one set of parts:
 //
 //   full - fills the round panel, has numerals, branding and a sweeping
-//          seconds hand, and exits on tap.
+//          seconds hand, and exits on a double tap of the hub.
 //   mini - the live dial inside the button in the ring, stripped to ticks and
 //          two hands and ticking lazily, because it is ~60px across and on
 //          screen permanently.
@@ -110,17 +110,21 @@ export default function PorscheClock({
       width="100%"
       height="100%"
       preserveAspectRatio="xMidYMid meet"
-      style={{ display: 'block' }}
+      style={{ display: 'block', background: isFull ? '#000' : undefined }}
     >
-      <FaceDefs idPrefix={idPrefix} />
-      <Dial idPrefix={idPrefix} />
+      {!isFull && (
+        <>
+          <FaceDefs idPrefix={idPrefix} />
+          <Dial idPrefix={idPrefix} />
+        </>
+      )}
 
       {/* Printed layer */}
       <TickRing boost={isFull ? 1 : 2.1} hourTicksOnly={!isFull} />
       {isFull && <Numerals />}
       {isFull && <Branding />}
 
-      <Sheen idPrefix={idPrefix} />
+      {!isFull && <Sheen idPrefix={idPrefix} />}
 
       {/* Moving layer */}
       <HourHand ref={hourRef} />

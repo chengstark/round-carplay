@@ -21,7 +21,8 @@ export default function App(): React.JSX.Element {
   const reverse = useStatusStore((state) => state.reverse)
   const [time, setTime] = useState(new Date())
   const [view, setView] = useState<PlayPortView>('map')
-  const [clockOpen, setClockOpen] = useState(false)
+  // Start on the clock while the CarPlay session connects underneath.
+  const [clockOpen, setClockOpen] = useState(true)
   const [cameraOpen, setCameraOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [mapControlsOpen, setMapControlsOpen] = useState(false)
