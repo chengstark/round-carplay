@@ -65,7 +65,8 @@ class NetworkRestartTests(unittest.TestCase):
                     return 'Power save: off'
                 return ''
 
-            with patch.multiple(network, NETWORK_FILE=network_file, PENDING_RESTART=pending, USER_FILE=user_file), \
+            with patch.multiple(network, NETWORK_FILE=network_file, PENDING_RESTART=pending,
+                                INTERNET_MODE=root / 'internet-mode', USER_FILE=user_file), \
                  patch.object(network, 'active_uuid', return_value='test-uuid'), \
                  patch.object(network, 'nm', side_effect=nm), \
                  patch.object(network, 'addresses', return_value=[{'interface': 'wlan0', 'address': '192.0.2.63'}]), \
@@ -208,6 +209,30 @@ class WifiModeTests(unittest.TestCase):
         self.assertEqual(len(activations), 1)
         self.assertIn(target, activations[0])
         self.assertNotIn('home-uuid', activations[0])
+
+    def test_hotspot_recovery_does_not_restart_during_phone_handoff(self):
+        network.set_mode('carplay')
+        self.commands.clear()
+        # Late sync left stale metadata while the host still appears idle.
+        self.metadata.write_text('{}')
+        network.PENDING_RESTART.touch()
+        with patch.object(network, 'carplay_active', return_value=False):
+            network.recover_network()
+            network.recover_network()
+        self.assertEqual(json.loads(self.metadata.read_text())['address'], network.CAR_ADDRESS)
+        self.assertFalse(network.PENDING_RESTART.exists())
+        self.assertFalse(any(c[0] == 'systemctl' for c in self.commands))
+
+    def test_nmcli_text_powersave_does_not_rewrite_healthy_hotspot(self):
+        network.set_mode('carplay')
+        self.commands.clear()
+        def textual(*args, **kwargs):
+            if any('powersave,' in arg for arg in args):
+                return 'disable\nyes\n0'
+            return self.nm(*args, **kwargs)
+        with patch.object(network, 'nm', side_effect=textual) as nm:
+            network.recover_network()
+            self.assertFalse(any('modify' in c.args for c in nm.call_args_list))
 
     def test_invalid_mode_is_rejected_before_any_network_commands(self):
         with self.assertRaises(ValueError): network.set_mode('something-else')

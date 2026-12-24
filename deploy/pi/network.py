@@ -392,7 +392,10 @@ def sync_network(restart=True):
         password = ''
     properties = nm('-g', '802-11-wireless.powersave,connection.autoconnect,connection.autoconnect-retries',
                     'connection', 'show', 'uuid', uuid).splitlines()
-    if [value.split(' ')[0] for value in properties] != ['2', 'yes', '0']:
+    # nmcli prints either "2 (disable)" or "disable" depending on its version.
+    # Rewriting the same profile on every recovery tick creates new Wi-Fi events.
+    values = [value.split(' ')[0] for value in properties]
+    if len(values) != 3 or values[0] not in ('2', 'disable') or values[1:] != ['yes', '0']:
         nm('connection', 'modify', 'uuid', uuid, '802-11-wireless.powersave', '2',
            'connection.autoconnect', 'yes', 'connection.autoconnect-retries', '0')
     try:
@@ -415,8 +418,15 @@ def sync_network(restart=True):
         os.chmod(temporary, 0o640)
         os.chown(temporary, 0, account.pw_gid)
         os.replace(temporary, NETWORK_FILE)
-        if restart and not INTERNET_MODE.exists():
+        if restart and mode != 'ap' and not INTERNET_MODE.exists():
             PENDING_RESTART.touch(mode=0o600, exist_ok=True)
+    # Only the Pi's own AP reaches this point. Its fixed profile is synced before
+    # the explicit mode switch starts PlayPort. The status API still reports
+    # idle during Bluetooth / DHCP handoff, so a delayed restart would tear it
+    # down. Keep refreshed metadata for the next launch and drop stale requests.
+    if mode == 'ap':
+        PENDING_RESTART.unlink(missing_ok=True)
+        return changed
     # The recovery timer also runs during active CarPlay. Restarting PlayPort
     # here kills its AirPlay streams even if only Wi-Fi metadata changed.
     # Keep the pending marker and let the next timer tick restart when idle.

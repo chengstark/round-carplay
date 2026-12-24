@@ -179,6 +179,41 @@ function saveSettings(value: unknown) {
 
 function serveHttp(request: IncomingMessage, response: ServerResponse): void {
   const url = new URL(request.url || '/', `http://${HOST}:${PORT}`)
+  // The persistent dashboard socket can go stale across Wi-Fi role changes.
+  // Keep recovery controls on independent, same-origin loopback requests.
+  if (url.pathname === '/api/kiosk-control') {
+    if (!isPiDeployment) { response.writeHead(404).end(); return }
+    const origin = request.headers.origin
+    if (request.method !== 'POST' || !origin || !isLocalOrigin(origin) ||
+        origin !== 'http://' + request.headers.host || request.headers['x-kiosk-control'] !== '1') {
+      response.writeHead(403).end()
+      return
+    }
+    const action = url.searchParams.get('action')
+    if (action !== 'status' && action !== 'internet' && action !== 'carplay' && action !== 'reboot') {
+      response.writeHead(400).end()
+      return
+    }
+    response.setHeader('Cache-Control', 'no-store')
+    response.setHeader('Content-Type', 'application/json')
+    recording.record('control', 'request', { action })
+    const perform = async () => {
+      if (action === 'status') return network.getWifiMode()
+      if (action === 'reboot') {
+        await recording.flush()
+        return power.reboot()
+      }
+      return network.setWifiMode(action)
+    }
+    void perform().then(value => {
+      recording.record('control', 'reply', { action })
+      response.end(JSON.stringify(value))
+    }).catch(() => {
+      recording.record('control', 'failed', { action })
+      response.writeHead(503).end()
+    })
+    return
+  }
   if (url.pathname === '/api/developer/pointer-refresh' && isPiDeployment) {
     if (request.method !== 'POST' || !isLocalOrigin(request.headers.origin)) {
       response.writeHead(403).end(); return

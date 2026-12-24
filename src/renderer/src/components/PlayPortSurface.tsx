@@ -131,6 +131,14 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
   const launchApp = useCallback((app: CarPlayApp) => appLauncher.current?.open(app), [])
 
   useEffect(() => {
+    // Internet mode intentionally stops the host. Keep the menu and mode poll
+    // alive without opening a new local bridge to a stopped service every 500 ms.
+    if (carplayPaused) {
+      setConnection('offline')
+      setVehicle(null)
+      setError('')
+      return
+    }
     if (!mapCanvas.current || !mainCanvas.current) return
 
     let stopped = false
@@ -175,12 +183,13 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
       socket.current = next
 
       next.addEventListener('open', () => {
+        if (stopped) return
         trace('player.socket.open')
-        retryDelay = 500
         setConnection('connected')
         requestKeyframe()
       })
       next.addEventListener('message', (event: MessageEvent<string | ArrayBuffer>) => {
+        if (stopped) return
         if (typeof event.data === 'string') {
           try {
             const message = JSON.parse(event.data) as ServerMessage
@@ -188,6 +197,8 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
             if (message.type === 'appLaunch' && message.appLaunch) appLauncher.current?.reply(message.appLaunch)
             if (message.vehicle) setVehicle(message.vehicle)
             if (message.type === 'hello' || message.type === 'session') {
+              // A local socket can open even while the upstream host is down.
+              retryDelay = 500
               sessionActive.current = message.sessionActive === true
               mapAvailability.session(sessionActive.current)
               if (!sessionActive.current) { speedReader.current?.reset(); resetApp(); cancelTouch() }
@@ -263,6 +274,7 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
 
     return () => {
       stopped = true
+      sessionActive.current = false
       cancelTouch()
       pinch.current.reset()
       doubleTap.current.reset()
@@ -277,7 +289,7 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
       mainVideo.close()
       audio.close()
     }
-  }, [launchApp, resetApp, native, cancelTouch])
+  }, [launchApp, resetApp, native, cancelTouch, carplayPaused])
 
   const send = (message: ClientMessage) => {
     if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify(message))

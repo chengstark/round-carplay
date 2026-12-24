@@ -97,6 +97,16 @@ test('standalone Pi backend: current UI/settings, authenticated PlayPort bridge,
   const health = await (await fetch(base + '/health')).json()
   assert.equal(health.runtime, 'browser')
   assert.equal(health.playportConfigured, true)
+  const control = (action, origin = base, header = '1') => fetch(base + '/api/kiosk-control?action=' + action, {
+    method: 'POST', headers: { Origin: origin, 'X-Kiosk-Control': header }
+  })
+  assert.equal((await control('status', 'https://untrusted.example')).status, 403)
+  assert.equal((await control('status', base, '0')).status, 403)
+  assert.equal((await control('bad-action')).status, 400)
+  assert.equal((await fetch(base + '/api/kiosk-control?action=status')).status, 403)
+  const directStatus = await control('status')
+  assert.equal(directStatus.status, 200)
+  assert.equal(typeof (await directStatus.json()).available, 'boolean')
   assert.equal((await fetch(base + '/api/developer/pointer-refresh', { method: 'POST', headers: { Origin: 'https://untrusted.example' } })).status, 403)
   assert.equal((await fetch(base + '/api/developer/pointer-refresh', { method: 'POST', headers: { Origin: base } })).status, 204)
   assert.match(readFileSync(cursorRefresh, 'utf8'), /^\d+$/)

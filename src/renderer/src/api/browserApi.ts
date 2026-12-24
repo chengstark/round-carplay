@@ -74,8 +74,8 @@ function installBrowserApi(): void {
       connectWifi: (ssid, password) =>
         rpcWithTimeout(socket, 160_000, 'network.connectWifi', ssid, password),
       getIpAddresses: () => rpc(socket, 'network.getIpAddresses'),
-      getWifiMode: () => rpcWithTimeout(socket, 20_000, 'network.getWifiMode'),
-      setWifiMode: (mode) => rpcWithTimeout(socket, 125_000, 'network.setWifiMode', mode)
+      getWifiMode: () => kioskControl(socket, 'status', 6_000),
+      setWifiMode: (mode) => kioskControl(socket, mode, 125_000)
     },
     bluetooth: {
       scan: () => rpcWithTimeout(socket, 30_000, 'bluetooth.scan'),
@@ -85,7 +85,7 @@ function installBrowserApi(): void {
     update: {
       getStatus: () => rpc(socket, 'update.getStatus'),
       start: () => rpcWithTimeout(socket, 15 * 60_000, 'update.start'),
-      reboot: () => rpc(socket, 'update.reboot'),
+      reboot: () => kioskControl(socket, 'reboot', 12_000),
       powerOff: () => rpc(socket, 'update.powerOff'),
       onStatus: (callback) => addListener(socket, 'system-update-status', callback)
     },
@@ -109,6 +109,21 @@ function installBrowserApi(): void {
   }
 
   window.carplay = api
+}
+
+async function kioskControl<T>(socket: Socket, action: 'status' | 'carplay' | 'internet' | 'reboot', timeout: number): Promise<T> {
+  const response = await fetch('/api/kiosk-control?action=' + action, {
+    method: 'POST', headers: { 'X-Kiosk-Control': '1' }, mode: 'same-origin',
+    signal: AbortSignal.timeout(timeout), redirect: 'error'
+  })
+  // Other browser deployments lack the Pi handler. Never replay a command on timeout.
+  if (response.status === 404) {
+    if (action === 'status') return rpcWithTimeout(socket, timeout, 'network.getWifiMode')
+    if (action === 'reboot') return rpcWithTimeout(socket, timeout, 'update.reboot')
+    return rpcWithTimeout(socket, timeout, 'network.setWifiMode', action)
+  }
+  if (!response.ok) throw new Error('Dashboard control unavailable. Reload the dashboard and try again.')
+  return response.json()
 }
 
 function rpc<T>(socket: Socket, method: string, ...args: unknown[]): Promise<T> {

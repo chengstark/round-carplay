@@ -60,6 +60,7 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
   const [modeChanging, setModeChanging] = useState(false)
   const [pendingMode, setPendingMode] = useState<WifiMode | null>(null)
   const [modeMessage, setModeMessage] = useState('')
+  const [modeUnconfirmed, setModeUnconfirmed] = useState(false)
   const [recording, setRecording] = useState<{ enabled: boolean; capture?: { running?: boolean; events?: number; frames?: number; updatedMs?: number } } | null>(null)
   useEffect(() => {
     let mounted = true
@@ -70,12 +71,20 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
   useEffect(() => {
     if (page !== 'developer' || modeChanging) return
     let active = true
-    const poll = () => { void window.carplay.network.getWifiMode().then(value => {
-      if (active) setWifiMode(value)
-    }).catch(() => undefined) }
-    poll()
-    const timer = window.setInterval(poll, 5_000)
-    return () => { active = false; window.clearInterval(timer) }
+    let timer: number | undefined
+    const poll = async () => {
+      try {
+        const value = await window.carplay.network.getWifiMode()
+        if (!active) return
+        setWifiMode(value)
+        setModeUnconfirmed(false)
+      } catch {
+        if (active) setModeUnconfirmed(true)
+      }
+      if (active) timer = window.setTimeout(poll, 5_000)
+    }
+    void poll()
+    return () => { active = false; window.clearTimeout(timer) }
   }, [page, modeChanging])
   const switchWifiMode = async (mode: WifiMode) => {
     if (modeChanging) return
@@ -87,7 +96,7 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
     try {
       const result = await switchWifiModeConfirmed(window.carplay.network, mode)
       setWifiMode(result)
-      setModeMessage(result.message || (result.ok ? 'Wi-Fi mode changed.' : 'Could not change Wi-Fi mode.'))
+      setModeMessage(result.ok ? '' : result.message || 'Could not change Wi-Fi mode.')
       if (result.ipAddresses) setAddresses(result.ipAddresses)
     } catch (error) { setModeMessage(errorText(error)) }
     finally { setModeChanging(false); setPendingMode(null) }
@@ -269,14 +278,19 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
           <p className="settings-note">Use the pointer for testing with a mouse. Touch controls work with it hidden.</p>
           <p className="settings-eyebrow">WI-FI MODE</p>
           <p className="settings-note settings-mode-status" role="status" aria-live="polite" aria-busy={modeChanging}>
-            {modeMessage || (updating ? 'Installing an update. Wi-Fi controls will be available when it finishes.'
+            {modeUnconfirmed && !modeChanging ? 'Wi-Fi status unavailable. Retrying…' : modeMessage || (updating ? 'Installing an update. Wi-Fi controls will be available when it finishes.'
               : !developer.enabled ? 'Enable developer controls to change Wi-Fi mode.'
               : !wifiMode ? 'Checking Wi-Fi mode…'
               : !wifiMode.available ? wifiMode.message
+              : wifiMode.switching ? 'Switching Wi-Fi. Waiting for the Pi to confirm…'
               : wifiMode.mode === 'carplay'
                 ? wifiMode.connected ? `Pi hotspot active: ${wifiMode.carSsid}.` : 'Starting the Pi hotspot…'
                 : wifiMode.connected ? 'Internet Wi-Fi connected. CarPlay is paused.' : 'Internet mode. Choose a network in Settings → Wi-Fi.')}
           </p>
+          {developer.enabled && !updating && !modeChanging && (modeUnconfirmed || !wifiMode?.available) &&
+            <button type="button" className="settings-action settings-secondary" onClick={() => window.location.reload()}>
+              Reload dashboard
+            </button>}
           <button type="button" id="wifi-mode-carplay" className="settings-action settings-secondary"
             aria-pressed={wifiMode?.mode === 'carplay'} disabled={!developer.enabled || !wifiMode?.available || modeChanging || updating}
             onClick={() => void switchWifiMode('carplay')}>
