@@ -36,18 +36,26 @@
 .top-hud {
   position: absolute;
   z-index: 12;
-  top: 5.8%;
-  left: 50%;
-  transform: translateX(-50%);
-  color: #fff;
-  font-size: clamp(20px, 4.8cqw, 44px);
+  inset: 0;
+  pointer-events: none;
+}
+
+.top-hud time, .top-hud svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.top-hud text {
+  fill: #fff;
+  paint-order: stroke fill;
+  stroke: rgba(0, 0, 0, .55);
+  stroke-width: 3;
+  stroke-linejoin: round;
+  font-size: 48px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.02em;
-  line-height: 1;
-  white-space: nowrap;
-  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.92), 0 0 2px rgba(0, 0, 0, 0.9);
-  pointer-events: none;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, .9);
 }
 
 .dashboard-overlay {
@@ -81,9 +89,29 @@
 
 .dashboard-dock[hidden] { display: none; }
 
+/* One frosted layer behind the entire arc. Keep the live map clear above it. */
+.dashboard-dock::before {
+  content: '';
+  position: absolute;
+  inset: 50% 0 0;
+  background: radial-gradient(circle at 50% 0, transparent 23cqw, rgba(6, 14, 18, .64) 39cqw, rgba(4, 11, 14, .82));
+  backdrop-filter: blur(2.6cqw) saturate(1.12);
+  mask-image: linear-gradient(transparent, black 22cqw),
+              radial-gradient(circle at 50% 0, transparent 21cqw, black 37cqw);
+  mask-composite: intersect;
+}
+
+/* When only the active app's return button is present, leave the rest clear. */
+.dashboard-dock[data-map='false']::before {
+  inset: auto 34% 0;
+  height: 23%;
+  background: rgba(6, 14, 18, .68);
+  mask-image: radial-gradient(circle at 50% 70%, black 4cqw, transparent 16cqw);
+}
+
 .dock-toggle {
   position: absolute;
-  z-index: 39;
+  z-index: 41;
   left: 50%;
   bottom: 0;
   transform: translateX(-50%);
@@ -104,43 +132,23 @@
   transition-duration: 70ms;
 }
 
-.dock-toggle::before {
-  content: '';
-  position: absolute;
-  bottom: 0;
-  left: 50%;
-  transform: translateX(-50%);
-  /* Same diameter as a dock button, with its upper semicircle visible. */
-  width: 11.5cqw;
-  height: 5.75cqw;
-  border: .42cqw solid #68764f;
-  border-bottom: 0;
-  border-radius: 10cqw 10cqw 0 0;
-  background: #0b1719;
-}
-
 .dock-toggle::after {
   content: '';
   position: absolute;
-  bottom: 1.8cqw;
+  bottom: 2.1cqw;
   left: 50%;
   transform: translateX(-50%);
-  width: 2.4cqw;
-  height: .44cqw;
+  width: 8cqw;
+  height: .85cqw;
   border-radius: 1cqw;
-  background: #d9f58f;
+  background: #fff;
+  box-shadow: 0 .2cqw 1.1cqw rgba(0, 0, 0, .8);
 }
 
-.dock-toggle[aria-expanded='true']::before {
-  background: #d9f58f;
-  border-color: #efffc7;
-  /* Slide below the revealed Phone button so the two controls stay separate. */
-  bottom: -3.5cqw;
-}
-.dock-toggle[aria-expanded='true']::after { background: #162014; bottom: .6cqw; }
-/* Keep the expanded tab's click center below the bottom Phone button. */
-.dock-toggle[aria-expanded='true'] { height: 4cqw; }
-.dock-toggle:focus-visible { outline: .35cqw solid #d9f58f; outline-offset: -.5cqw; border-radius: 50% 50% 0 0; }
+.dock-toggle[aria-expanded='true']::after { background: #d9f58f; }
+/* Keep the open handle's hit area below Phone. */
+.dock-toggle[aria-expanded='true'] { height: 4.5cqw; }
+.dock-toggle:focus-visible, .dock-button:focus-visible { outline: .35cqw solid #d9f58f; outline-offset: -.5cqw; }
 
 .dashboard-dock[data-map='false'] .dock-button:not([data-active='true']) {
   display: none;
@@ -150,53 +158,46 @@
   position: absolute;
   left: calc(50% + var(--arc-x));
   top: calc(50% + var(--arc-y));
-  width: 11.5cqw;
+  width: 13cqw;
   aspect-ratio: 1;
   padding: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 0.55cqw;
-  /* About two physical pixels on the 480px panel. An opaque ring keeps
-     map colors from breaking up its contrast during HDMI downscaling. */
-  border: 0.42cqw solid #68764f;
-  border-radius: 50%;
-  color: #e7ebe6;
-  background: rgba(8, 14, 11, 0.9);
-  box-shadow: 0 0.8cqw 2.4cqw rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(14px);
+  display: grid;
+  place-items: center;
+  border: 0;
+  color: #fff;
+  background: transparent;
+  -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
   pointer-events: auto;
   cursor: pointer;
   transform: translate(-50%, -50%);
-  transition: color 160ms ease, background 160ms ease, border-color 160ms ease,
+  transition: color 160ms ease,
     transform 180ms cubic-bezier(.22, 1, .36, 1), opacity 130ms ease;
 }
 
 .dock-button:nth-child(1) {
-  --arc-x: -34.404cqw;
-  --arc-y: 24.09cqw;
+  --arc-x: -31.95cqw;
+  --arc-y: 22.37cqw;
 }
 
 .dock-button:nth-child(2) {
-  --arc-x: -19.393cqw;
-  --arc-y: 37.254cqw;
+  --arc-x: -18.01cqw;
+  --arc-y: 34.59cqw;
 }
 
 .dock-button:nth-child(3) {
   --arc-x: 0cqw;
-  --arc-y: 42cqw;
+  --arc-y: 39cqw;
 }
 
 .dock-button:nth-child(4) {
-  --arc-x: 19.393cqw;
-  --arc-y: 37.254cqw;
+  --arc-x: 18.01cqw;
+  --arc-y: 34.59cqw;
 }
 
 .dock-button:nth-child(5) {
-  --arc-x: 34.404cqw;
-  --arc-y: 24.09cqw;
+  --arc-x: 31.95cqw;
+  --arc-y: 22.37cqw;
 }
 
 .dashboard-dock[data-map='false'] .dock-button[data-active='true'] {
@@ -205,19 +206,12 @@
 }
 
 .dock-button svg {
-  font-size: 5cqw;
+  font-size: 6.8cqw;
+  filter: drop-shadow(0 .25cqw .5cqw rgba(0, 0, 0, .48));
 }
 
-.dock-button span {
-  font-size: 2cqw;
-  font-weight: 700;
-  line-height: 1;
-}
-
-.dock-button[data-active='true'] {
-  color: #162014;
-  background: #d9f58f;
-  border-color: #efffc7;
+.dock-button[data-active='true'], .dock-button:active {
+  color: #d9f58f;
 }
 
 .dock-button:active {
@@ -230,10 +224,4 @@
   .dock-button, .dock-toggle { transition: none; }
   .dock-button:active { transform: translate(-50%, -50%); }
   .dock-toggle:active { transform: translateX(-50%); }
-}
-
-@media (max-width: 520px), (max-height: 520px) {
-  .dock-button {
-    width: 11.5cqw;
-  }
 }

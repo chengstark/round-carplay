@@ -13,6 +13,7 @@ import { updateCameras } from './utils/cameraDetection'
 import './Dashboard.css'
 
 const DEFAULT_BACKGROUND = '#000000'
+const dashboardTime = new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 
 export default function App(): React.JSX.Element {
   const settings = useCarplayStore((state) => state.settings)
@@ -96,9 +97,17 @@ export default function App(): React.JSX.Element {
           mapPinchEnabled={mapAvailable && !settingsOpen && !cameraVisible && !clockOpen}
           mapPinchExpanded={mapExpanded} onMapPinch={changeMapPresentation} />
 
-        {(presentedBigmapMode || !carplayLive || carplayPaused) && !settingsOpen && !cameraVisible && !clockOpen && (
+        {(presentedBigmapMode || !carplayLive || carplayPaused) && mapVisible && !mapControlsOpen && (
           <header className="top-hud" aria-label="Time">
-            <time>{time.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time>
+            <time>
+              <svg viewBox="0 0 1000 1000">
+                {/* The path runs from 9 to 6 along the lower rim, centred at 7:30. */}
+                <defs><path id="dashboard-time-arc" d="M35 500 A465 465 0 0 0 500 965" /></defs>
+                <text textAnchor="middle">
+                  <textPath href="#dashboard-time-arc" startOffset="50%">{dashboardTime.format(time)}</textPath>
+                </text>
+              </svg>
+            </time>
           </header>
         )}
 
@@ -209,7 +218,6 @@ function DockButton({
       onClick={onClick}
     >
       {icon}
-      <span>{label}</span>
     </button>
   )
 }

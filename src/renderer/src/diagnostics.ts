@@ -37,7 +37,7 @@ function uiState(): unknown {
     settingsPage: settings, displayMode: document.querySelector('.round-dashboard')?.getAttribute('data-display-mode'),
     mapFeedAvailable: document.querySelector('.round-dashboard')?.getAttribute('data-map-feed-available'),
     hudVisible: Boolean(document.querySelector('.top-hud')), clockText: document.querySelector('.top-hud time')?.textContent,
-    clockGeometry: geometry('.top-hud time'), menuGeometry: geometry('.settings-body'),
+    clockGeometry: geometry('.top-hud text'), menuGeometry: geometry('.settings-body'),
     connection: document.querySelector('.playport-connection strong')?.textContent,
     modeStatus: document.querySelector('.settings-mode-status')?.textContent,
     visible: document.visibilityState, focused: document.hasFocus(), viewport: { width: innerWidth, height: innerHeight, dpr: devicePixelRatio },
