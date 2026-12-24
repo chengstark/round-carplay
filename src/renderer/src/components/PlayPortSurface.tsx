@@ -13,6 +13,7 @@ import { MapFeedAvailability } from '../playport/mapFeed'
 import { MapDoubleTap, MapPinchGesture } from '../playport/mapGesture'
 import { AppLaunch, type AppLaunchState } from '../playport/appLaunch'
 import NavigationTrip from './NavigationTrip'
+import ManeuverIcon from './ManeuverIcon'
 import { navigationApp } from '../playport/navigation'
 import { SpeedReader } from '../playport/speedReader'
 import { EMPTY_SPEED, type SpeedReading } from '../../../shared/speedOcr'
@@ -459,7 +460,9 @@ function Guidance({ navigation }: { navigation?: NavigationViewState }): React.J
   if (!instruction && !distance) return null
   return (
     <aside className="playport-guidance">
-      <span className="playport-maneuver" aria-hidden="true">{maneuverGlyph(navigation.maneuver?.type)}</span>
+      <span className="playport-maneuver" aria-hidden="true">
+        <ManeuverIcon type={navigation.maneuver?.type} />
+      </span>
       <span>
         <strong>{distance}</strong>
         <span>{instruction}</span>
@@ -477,12 +480,4 @@ function formatDistance(textValue?: string, unit?: number, meters?: number): str
   }
   if (meters == null) return ''
   return meters < 1_000 ? `${Math.round(meters)} m` : `${(meters / 1_000).toFixed(1)} km`
-}
-
-function maneuverGlyph(type?: number): string {
-  if ([1, 13, 20, 22, 47, 49, 52].includes(type ?? -1)) return '↰'
-  if ([2, 14, 21, 23, 48, 50, 53].includes(type ?? -1)) return '↱'
-  if ([4, 18, 26].includes(type ?? -1)) return '↶'
-  if ([6, 7, 19].includes(type ?? -1) || (type != null && type >= 28 && type <= 46)) return '⟳'
-  return '↑'
 }

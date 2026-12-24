@@ -1,8 +1,9 @@
 import { EMPTY_SPEED, MAX_SAMPLE_AGE_MS, SPEED_CROP, StableSpeedReading, parseSpeedTiles, type SpeedOcrWord, type SpeedReading } from '../../../shared/speedOcr'
 import { trace } from '../diagnostics'
-import { findSpeedBox } from '../../../shared/speedBox'
+import { findSpeedBox, type SpeedBox } from '../../../shared/speedBox'
+import { readSpeedDigits } from '../../../shared/speedDigits'
 
-/** Small in-memory main-stream crop, one request/second, one request in flight. */
+/** Sample the decoded main stream before scaling or overlay composition. */
 export class SpeedReader {
   private readonly crop = document.createElement('canvas')
   private readonly tiles = document.createElement('canvas')
@@ -14,17 +15,45 @@ export class SpeedReader {
   private timeout?: number
   private last: SpeedReading = EMPTY_SPEED
 
-  constructor(private readonly publish: (reading: SpeedReading) => void) {}
+  // The old engine is opt-in for replay comparisons. Never fall back on an
+  // uncertain match, which could silently undo a deliberate rejection.
+  constructor(private readonly publish: (reading: SpeedReading) => void,
+    private readonly tesseract = new URLSearchParams(location.search).get('speedReader') === 'tesseract') {}
 
   // Copy the crop synchronously. The decoder closes the frame as soon as this returns.
   frame(frame: VideoFrame): void {
     const sampledAt = performance.now()
     if (this.pending || sampledAt < this.nextRead) return
-    this.nextRead = sampledAt + 1000
+    this.nextRead = sampledAt + (this.tesseract ? 1000 : 250)
+    try {
+      const width = Math.round(frame.displayWidth * SPEED_CROP.width)
+      const height = Math.round(frame.displayHeight * SPEED_CROP.height)
+      if (this.crop.width !== width) this.crop.width = width
+      if (this.crop.height !== height) this.crop.height = height
+      const context = this.crop.getContext('2d', { willReadFrequently: true })
+      if (!context) throw new Error('Speed crop unavailable')
+      context.drawImage(frame, Math.round(frame.displayWidth * SPEED_CROP.x), Math.round(frame.displayHeight * SPEED_CROP.y),
+        width, height, 0, 0, width, height)
+      const pixels = context.getImageData(0, 0, width, height)
+      const box = findSpeedBox(pixels)
+      if (!box) {
+        trace('speed.ocr.noBox', {})
+        this.reset()
+        return
+      }
+      if (this.tesseract) this.compare(box, sampledAt)
+      else this.accept(readSpeedDigits(pixels, box), sampledAt, !!box.limit)
+    } catch {
+      trace('speed.ocr.error', { engine: this.tesseract ? 'tesseract' : 'digits' })
+      this.reset()
+    }
+  }
+
+  private compare(box: SpeedBox, sampledAt: number): void {
     const request = new AbortController()
     this.pending = request
     this.timeout = window.setTimeout(() => this.reset(), MAX_SAMPLE_AGE_MS)
-    void this.read(frame, sampledAt, request).catch(() => {
+    void this.readTesseract(box, sampledAt, request).catch(() => {
       if (!request.signal.aborted) {
         trace('speed.ocr.error', {})
         this.reset()
@@ -37,22 +66,7 @@ export class SpeedReader {
     })
   }
 
-  private async read(frame: VideoFrame, sampledAt: number, request: AbortController): Promise<void> {
-    const width = Math.round(frame.displayWidth * SPEED_CROP.width)
-    const height = Math.round(frame.displayHeight * SPEED_CROP.height)
-    this.crop.width = width
-    this.crop.height = height
-    const context = this.crop.getContext('2d', { willReadFrequently: true })
-    if (!context) throw new Error('Speed crop unavailable')
-    context.drawImage(frame, Math.round(frame.displayWidth * SPEED_CROP.x), Math.round(frame.displayHeight * SPEED_CROP.y),
-      width, height, 0, 0, width, height)
-    const pixels = context.getImageData(0, 0, width, height)
-    const box = findSpeedBox(pixels)
-    if (!box) {
-      trace('speed.ocr.noBox', {})
-      this.reset()
-      return
-    }
+  private async readTesseract(box: SpeedBox, sampledAt: number, request: AbortController): Promise<void> {
     this.tiles.width = 480
     this.tiles.height = 120
     const sheet = this.tiles.getContext('2d')!
@@ -91,12 +105,16 @@ export class SpeedReader {
     if (!response.ok) throw new Error('Speed OCR unavailable')
     const { words }: { words: SpeedOcrWord[] } = await response.json()
     if (request.signal.aborted) return
+    this.accept(parseSpeedTiles(words, box.limit !== null), sampledAt, !!box.limit)
+  }
+
+  private accept(parsed: SpeedReading, sampledAt: number, hasSign: boolean): void {
     const age = performance.now() - sampledAt
     if (age >= MAX_SAMPLE_AGE_MS) { this.reset(); return }
-    const parsed = parseSpeedTiles(words, box.limit !== null)
     const reading = this.stable.accept(parsed, sampledAt)
     trace('speed.ocr.result', {
-      age, hasSign: Boolean(box.limit), hasUnit: Boolean(parsed.unit),
+      engine: this.tesseract ? 'tesseract' : 'digits',
+      age, hasSign, hasUnit: Boolean(parsed.unit),
       currentRead: parsed.current != null, currentShown: reading.current != null,
       limitRead: parsed.limit != null, limitShown: reading.limit != null
     })

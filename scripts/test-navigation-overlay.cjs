@@ -11,7 +11,23 @@ loaded.paths = module.paths
 loaded._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
 }).outputText, filename)
-const { navigationApp, remainingTrip, arrivalTime, tripDistance } = loaded.exports
+const { navigationApp, remainingTrip, arrivalTime, tripDistance, maneuverSymbol } = loaded.exports
+
+test('guidance distinguishes the direction and severity of each turn', () => {
+  for (const [type, expected] of [
+    [1, 'left'], [2, 'right'], [20, 'left'], [21, 'right'],
+    [13, 'slight-left'], [14, 'slight-right'], [22, 'slight-left'], [23, 'slight-right'],
+    [47, 'sharp-left'], [48, 'sharp-right'], [49, 'slight-left'], [50, 'slight-right'],
+    [52, 'slight-left'], [53, 'slight-right']
+  ]) assert.equal(maneuverSymbol(type), expected)
+})
+
+test('guidance uses distinct U-turn, roundabout and destination symbols', () => {
+  for (const type of [4, 18, 26]) assert.equal(maneuverSymbol(type), 'u-turn')
+  for (const type of [6, 7, 19, 28, 39, 46]) assert.equal(maneuverSymbol(type), 'roundabout')
+  for (const type of [10, 12, 24, 25, 27]) assert.equal(maneuverSymbol(type), 'arrival')
+  for (const type of [0, 3, 5, undefined, 255]) assert.equal(maneuverSymbol(type), 'straight')
+})
 
 test('detects the reported navigation source without inventing one', () => {
   assert.equal(navigationApp('Apple Maps'), 'apple-maps')

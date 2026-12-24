@@ -1,4 +1,4 @@
-# Local CarPlay speed OCR
+# Reading Google Maps digits from decoded CarPlay frames
 
 While parked, enable Show speedometer in [Google Maps on iOS](https://support.google.com/maps/answer/9356324?co=GENIE.Platform%3DiOS&hl=en)
 if available. Open Google Maps in normal CarPlay, start driving directions,
@@ -7,15 +7,50 @@ CarPlay. The extra card appears only on the full-circle map during active
 Google Maps guidance. It is supplemental and may lag or misread digits.
 Use the vehicle speedometer and posted road signs.
 
-The browser reads a small upper-right crop of the **main** Google Maps CarPlay
-stream, while the separate map stream remains the round background. It locates
-the sign/readout using neutral light/dark connected regions, removes the sign
-border, and builds separate grayscale tiles for the limit, speed and unit.
-Tesseract reads a 480 × 120 image as sparse text at most once per second,
-using one CPU thread. Only one request
-per viewer is in flight. No images are saved or sent outside localhost.
+The browser samples the upper-right corner of the **main** decoded CarPlay
+VideoFrame (stream 110) before the frame closes. The separate map stream
+remains the round background. The default reader samples up to four times
+per second as frames arrive. It reuses a small canvas and processes the
+pixels locally without encoding a PNG, saving images or calling the backend.
 
-On Raspberry Pi OS install the native engine and English data:
+The detector locates the light sign and adjacent dark panel or a standalone
+dark speed readout. The matcher normalizes the strokes and compares the unit
+as a whole word and the numbers as individual digits against fixed templates.
+It requires a clear winner over the next distinct candidate. A side-clipped digit,
+unrecognized fragment or uncertain split invalidates the entire number.
+An unreadable unit hides both numbers. A unit cannot be inferred from the
+dashboard preferences.
+
+Two consecutive samples must agree on the limit. Current speed
+needs two plausible readings in the same unit and can change between samples.
+The card shows the latest confirmed number independently for each field.
+Missing or ambiguous digits clear that field. Dashes never count as zero.
+Readings expire 2.5 seconds after capture even if frames stop arriving.
+The card hides when neither value is available. The reader never extrapolates.
+
+The detector targets Google Maps' light rectangular speed-limit sign
+and adjacent dark speed readout, with the currently negotiated round-safe main
+screen. Other sign styles/layouts need validation. Music/Phone replace Maps on
+the shared main stream, so the values disappear until Maps is visible in
+that stream again. The reader does not switch apps or change routes.
+
+Run `node --test scripts/test-speed-ocr.cjs`. Detailed logging records
+`speed.ocr.result` with engine, detection flags and latency, without the
+digits. The CM4 replay used crops of four parked kiosk captures (35 mph limit
+and dashes), two surrounding frames and synthetic changing digits. It
+exercised WebCodecs VideoFrame input in an isolated Chromium session.
+Real moving-speed accuracy and the live main-stream layout still need validation.
+
+## Comparing against Tesseract
+
+For replay comparisons only, append `?speedReader=tesseract` to the kiosk
+URL (or `&speedReader=tesseract` after existing parameters). This explicitly
+switches to the old 480 × 120 PNG reader at up to one request per second.
+Uncertain template matches never trigger this mode automatically.
+Tesseract words require at least 80% confidence. The backend's `/health`
+reports availability, completed reads and duration for Tesseract only.
+
+To install the comparison engine and English data on Raspberry Pi OS, run
 
 ```sh
 sudo apt-get install --no-install-recommends tesseract-ocr tesseract-ocr-eng
@@ -25,23 +60,3 @@ The backend uses `/usr/bin/tesseract` on Linux and
 `/opt/homebrew/bin/tesseract` for local Mac tests. `ROUND_CARPLAY_OCR_BIN` can
 override the executable path. No Swift, Python, ImageMagick or browser WASM is
 required at runtime.
-
-Words need 80% confidence. The reader checks units, position and numeric
-ranges. Two consecutive samples must agree on the limit. Current speed
-needs two plausible readings in the same unit and can change between samples.
-The card shows the latest confirmed number independently for each field.
-Missing or ambiguous digits clear that field. Dashes never count as zero.
-Readings expire 2.5 seconds after capture even if frames stop arriving.
-The card hides when neither value is available. The reader never extrapolates.
-`/health` reports engine availability, completed reads and last OCR duration.
-
-This initial detector targets Google Maps' light rectangular speed-limit sign
-and adjacent dark speed readout, with the currently negotiated round-safe main
-screen. Other sign styles/layouts need validation. Music/Phone replace Maps on
-the shared main stream, so the OCR values disappear until Maps is visible in
-that stream again. The reader does not switch apps or change routes.
-
-Run parser and detector checks with `node --test scripts/test-speed-ocr.cjs`.
-The CM4 replay covers parked frames and synthetic changing digits. Real
-moving-speed accuracy still needs validation. With detailed logging on,
-`speed.ocr.result` records detection flags and latency without the digits.

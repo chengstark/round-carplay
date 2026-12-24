@@ -153,8 +153,12 @@
   border-radius: 50%;
   color: #152015;
   background: #d9f58f;
-  font-size: 6cqw;
-  font-weight: 700;
+}
+
+.playport-maneuver > svg {
+  display: block;
+  width: 74%;
+  height: 74%;
 }
 
 .playport-guidance > span:last-child { min-width: 0; display: flex; flex-direction: column; gap: .35cqw; }
