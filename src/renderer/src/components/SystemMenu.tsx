@@ -6,13 +6,15 @@ import './SystemMenu.css'
 import { readDeveloperControls, saveDeveloperControls } from '../developerControls'
 import { switchWifiModeConfirmed } from '../wifiModeSwitch'
 
-type Page = 'home' | 'wifi' | 'system' | 'developer'
+type Page = 'home' | 'wifi' | 'system' | 'developer' | 'location'
 type Props = {
   bigmapDefaultMode: boolean
   onBigmapDefaultModeChange(value: boolean): void
+  carplayLive: boolean
+  onStartLocationDemo(): void
   onClose(): void
 }
-const titles: Record<Page, string> = { home: 'Settings', wifi: 'Wi-Fi', system: 'System', developer: 'Developer' }
+const titles: Record<Page, string> = { home: 'Settings', wifi: 'Wi-Fi', system: 'System', developer: 'Developer', location: 'Test location' }
 
 export function SettingsIcon({ name }: { name: 'back' | 'wifi' | 'system' | 'next' }): React.JSX.Element {
   const paths = {
@@ -24,7 +26,7 @@ export function SettingsIcon({ name }: { name: 'back' | 'wifi' | 'system' | 'nex
   return <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]} /></svg>
 }
 
-export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChange, onClose }: Props): React.JSX.Element {
+export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChange, carplayLive, onStartLocationDemo, onClose }: Props): React.JSX.Element {
   const [page, setPage] = useState<Page>('home')
   const [developer, setDeveloper] = useState(readDeveloperControls)
   const changeDeveloper = (value: typeof developer) => {
@@ -68,7 +70,7 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
     return () => { mounted = false; window.clearInterval(timer) }
   }, [])
   useEffect(() => {
-    if (page !== 'developer' || modeChanging) return
+    if ((page !== 'developer' && page !== 'location') || modeChanging) return
     let active = true
     let timer: number | undefined
     const poll = async () => {
@@ -141,6 +143,7 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
 
   const back = () => {
     if (confirmReboot) setConfirmReboot(false)
+    else if (page === 'location') setPage('developer')
     else if (selected) { setSelected(null); setPassword(''); setShowPassword(false); setMessage('') }
     else if (page === 'home') onClose()
     else { setPage('home'); setMessage('') }
@@ -170,6 +173,11 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
     } catch { setUpdate({ state: 'error', message: 'Restart not confirmed. Try again.' }); setRebooting(false); setConfirmReboot(false) }
   }
   const updating = ['pulling', 'building', 'installing'].includes(update.state)
+  const locationBlocked = !developer.enabled ? 'Enable developer controls first.'
+    : updating || rebooting || connecting || scanning || modeChanging || wifiMode?.switching
+      ? 'Wait for maintenance to finish.'
+      : !wifiMode?.available || modeUnconfirmed ? 'Waiting for Wi-Fi mode confirmation.'
+      : !carplayLive || wifiMode.mode !== 'carplay' || !wifiMode.connected ? 'Connect your iPhone in CarPlay mode first.' : ''
   useEffect(() => {
     if (!updating) return
     const timer = window.setInterval(() => {
@@ -275,6 +283,9 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
             Show mouse pointer: {developer.showMousePointer ? 'On' : 'Off'}
           </button>
           <p className="settings-note">Use the pointer for testing with a mouse. Touch controls work with it hidden.</p>
+          <button type="button" className="settings-action settings-secondary" id="test-location"
+            disabled={!!locationBlocked} onClick={() => setPage('location')}>Test location</button>
+          {locationBlocked && <p className="settings-note">{locationBlocked}</p>}
           <p className="settings-eyebrow">WI-FI MODE</p>
           <p className="settings-note settings-mode-status" role="status" aria-live="polite" aria-busy={modeChanging}>
             {modeUnconfirmed && !modeChanging ? 'Wi-Fi status unavailable. Retrying…' : modeMessage || (updating ? 'Installing an update. Wi-Fi controls will be available when it finishes.'
@@ -310,6 +321,17 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
             Restart Pi
           </button>
         </>}
+
+        {page === 'location' && (
+          <div className="settings-confirm">
+            <h2>Parked and ready?</h2>
+            <p className="settings-description">CarPlay will reconnect. Your iPhone apps may use a fictional location in Berlin for two minutes. Verify your real position before driving.</p>
+            {locationBlocked && <p className="settings-note" role="status">{locationBlocked}</p>}
+            <button type="button" className="settings-action settings-primary" disabled={!!locationBlocked}
+              onClick={onStartLocationDemo}>I’m parked · Start demo</button>
+            <button type="button" className="settings-action settings-secondary" onClick={back}>Cancel</button>
+          </div>
+        )}
 
         {page === 'system' && <>
           {confirmReboot ? <div className="settings-confirm">

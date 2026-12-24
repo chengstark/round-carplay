@@ -10,6 +10,7 @@ import PorscheClock from './components/clock/PorscheClock'
 import SystemMenu from './components/SystemMenu'
 import { useCarplayStore, useStatusStore } from './store/store'
 import { updateCameras } from './utils/cameraDetection'
+import { useLocationDemo } from './useLocationDemo'
 import './Dashboard.css'
 
 const DEFAULT_BACKGROUND = '#000000'
@@ -31,6 +32,18 @@ export default function App(): React.JSX.Element {
   const [mapDisplayOverride, setMapDisplayOverride] = useState<'map' | 'carplay' | null>(null)
   const [carplayPaused, setCarplayPaused] = useState(false)
   const [carplayLive, setCarplayLive] = useState(false)
+  const demo = useLocationDemo()
+  const { active: demoActive, stop: stopDemo } = demo
+
+  useEffect(() => {
+    if (!demoActive) return
+    if (reverse) { stopDemo(); return }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); stopDemo() }
+    }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [demoActive, reverse, stopDemo])
 
   useEffect(() => {
     let active = true
@@ -48,7 +61,7 @@ export default function App(): React.JSX.Element {
 
   const backgroundColor = DEFAULT_BACKGROUND
   const bigmapDefaultMode = settings?.bigmapDefaultMode !== false
-  const presentedBigmapMode = mapDisplayOverride === 'map' || (mapDisplayOverride === null && bigmapDefaultMode)
+  const presentedBigmapMode = !demoActive && (mapDisplayOverride === 'map' || (mapDisplayOverride === null && bigmapDefaultMode))
   const presentedView = mapDisplayOverride === 'map' ? 'map' : view
   const mapExpanded = presentedBigmapMode && presentedView === 'map'
   const cameraVisible = cameraOpen || reverse
@@ -90,14 +103,25 @@ export default function App(): React.JSX.Element {
       <section className="round-dashboard" style={{ backgroundColor }}
         data-display-mode={presentedBigmapMode ? 'bigmap-default-mode' : 'normal-carplay'}
         data-map-preview={mapDisplayOverride ?? 'default'} data-map-feed-available={mapAvailable}>
-        <PlayPortSurface view={view} mapExpanded={mapDisplayOverride === 'map'}
+        <PlayPortSurface view={view} mapExpanded={!demoActive && mapDisplayOverride === 'map'}
           mapVisible={mapVisible}
+          demoActive={demoActive} onDemoStatus={demo.onStatus}
           carplayPaused={carplayPaused} onLiveChange={setCarplayLive}
           bigmapDefaultMode={presentedBigmapMode} onMapAvailable={mapAvailabilityChanged}
-          mapPinchEnabled={mapAvailable && !settingsOpen && !cameraVisible && !clockOpen}
+          mapPinchEnabled={!demoActive && mapAvailable && !settingsOpen && !cameraVisible && !clockOpen}
           mapPinchExpanded={mapExpanded} onMapPinch={changeMapPresentation} />
 
-        {(presentedBigmapMode || !carplayLive || carplayPaused) && mapVisible && !mapControlsOpen && (
+        {demoActive && (
+          <button type="button" className="location-demo-stop" aria-label={`Stop location demo, ${demo.label}`}
+            onClick={() => stopDemo()}>
+            <strong>DEMO</strong> · {demo.label} <span aria-hidden="true">×</span>
+          </button>
+        )}
+        {!demoActive && demo.notice && mapVisible && !mapControlsOpen && (
+          <div className="location-demo-notice" role="status">{demo.notice}</div>
+        )}
+
+        {!demoActive && (presentedBigmapMode || !carplayLive || carplayPaused) && mapVisible && !mapControlsOpen && (
           <header className="top-hud" aria-label="Time">
             <time>
               <svg viewBox="0 0 1000 1000">
@@ -126,6 +150,16 @@ export default function App(): React.JSX.Element {
         {settingsOpen && (
           <div className="dashboard-overlay settings-overlay">
             <SystemMenu
+              carplayLive={carplayLive && !carplayPaused && !reverse}
+              onStartLocationDemo={() => {
+                setSettingsOpen(false)
+                setCameraOpen(false)
+                setClockOpen(false)
+                setMapDisplayOverride(null)
+                setMapControlsOpen(false)
+                setView('map')
+                demo.start()
+              }}
               bigmapDefaultMode={bigmapDefaultMode}
               onBigmapDefaultModeChange={(value) => {
                 if (settings) saveSettings({ ...settings, bigmapDefaultMode: value })
@@ -138,7 +172,7 @@ export default function App(): React.JSX.Element {
           </div>
         )}
 
-        {mapVisible && (
+        {mapVisible && !demoActive && (
           <button
             type="button"
             className="dock-toggle"
@@ -149,7 +183,7 @@ export default function App(): React.JSX.Element {
           />
         )}
 
-        {!settingsOpen && !reverse && !clockOpen && (
+        {!demoActive && !settingsOpen && !reverse && !clockOpen && (
           <nav id="dashboard-controls" className="dashboard-dock" aria-label="Dashboard controls"
             data-map={(presentedView === 'map' || !presentedBigmapMode) && !cameraOpen} hidden={mapVisible && !mapControlsOpen}>
             <DockButton

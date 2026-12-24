@@ -112,6 +112,8 @@ def main():
         os.chdir(current / 'playport')
         env['PLAYPORT_WIFI_PASSPHRASE'] = data['password']
         env['PLAYPORT_OUTBOUND_HOLD_FILE'] = str(ROOT / 'state/phone-connect-hold')
+        # Expose the local opt-in control only. A new host always starts with GPS off.
+        env['PLAYPORT_ENABLE_PARKED_DEMO'] = '1'
         # Limit heap on the 1GB Pi; these are initial budgets, not Pi benchmarks.
         env.setdefault('JAVA_OPTS', '-Xms32m -Xmx256m -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -XX:TieredStopAtLevel=1')
         try: recording = json.loads(RECORDING_CONFIG.read_text()).get('enabled') is True

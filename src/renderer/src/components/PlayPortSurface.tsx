@@ -29,6 +29,8 @@ type Props = {
   mapExpanded?: boolean
   mapVisible?: boolean
   carplayPaused?: boolean
+  demoActive?: boolean
+  onDemoStatus?: (state: string) => void
   onLiveChange?: (live: boolean) => void
   onMapAvailable?: (available: boolean) => void
   mapPinchEnabled?: boolean
@@ -46,7 +48,8 @@ function appForView(view: PlayPortView): CarPlayApp | null {
 type TouchContact = Extract<ClientMessage, { type: 'touch' }>['contacts'][number]
 
 export default function PlayPortSurface({ view, native = false, bigmapDefaultMode = true, mapExpanded = false, mapVisible = false, carplayPaused = false,
-  onLiveChange, onMapAvailable, mapPinchEnabled = false, mapPinchExpanded = false, onMapPinch }: Props): React.JSX.Element {
+  onLiveChange, onMapAvailable, demoActive = false, onDemoStatus,
+  mapPinchEnabled = false, mapPinchExpanded = false, onMapPinch }: Props): React.JSX.Element {
   const visibleView = mapExpanded ? 'map' : view
   const fullCarPlay = native || !bigmapDefaultMode
   // Presentation changes must not recreate the WebSocket or either decoder.
@@ -56,6 +59,7 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
   const mapCanvas = useRef<HTMLCanvasElement>(null)
   const mainCanvas = useRef<HTMLCanvasElement>(null)
   const socket = useRef<WebSocket | null>(null)
+  const demoReply = useRef<((status: string) => void) | null>(null)
   const sessionActive = useRef(false)
   const currentView = useRef(view)
   currentView.current = visibleView
@@ -196,6 +200,7 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
           try {
             const message = JSON.parse(event.data) as ServerMessage
             trace('player.control', message)
+            if (message.type === 'locationDemo') demoReply.current?.(message.message ?? 'unavailable')
             if (message.type === 'appLaunch' && message.appLaunch) appLauncher.current?.reply(message.appLaunch)
             if (message.vehicle) setVehicle(message.vehicle)
             if (message.type === 'hello' || message.type === 'session') {
@@ -292,6 +297,43 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
       audio.close()
     }
   }, [launchApp, resetApp, native, cancelTouch, carplayPaused])
+
+  // A test belongs to one local socket. Never re-arm it after a kiosk reload or a reconnect.
+  useEffect(() => {
+    if (!demoActive || !onDemoStatus) return
+    const client = socket.current
+    if (!client || client.readyState !== WebSocket.OPEN || !sessionActive.current || carplayPaused) {
+      onDemoStatus('unavailable')
+      return
+    }
+    let lastReply = performance.now()
+    demoReply.current = status => {
+      lastReply = performance.now()
+      onDemoStatus(status)
+    }
+    const disconnected = () => onDemoStatus('disconnected')
+    const stop = () => {
+      if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify({ type: 'locationDemoStop' }))
+    }
+    const leave = () => { stop(); disconnected() }
+    client.addEventListener('close', disconnected)
+    window.addEventListener('pagehide', leave)
+    client.send(JSON.stringify({ type: 'locationDemoStart' }))
+    const timer = window.setInterval(() => {
+      if (client.readyState !== WebSocket.OPEN || performance.now() - lastReply >= 7_000) {
+        leave()
+        return
+      }
+      client.send(JSON.stringify({ type: 'locationDemoPulse' }))
+    }, 1_500)
+    return () => {
+      window.clearInterval(timer)
+      client.removeEventListener('close', disconnected)
+      window.removeEventListener('pagehide', leave)
+      demoReply.current = null
+      stop()
+    }
+  }, [demoActive, onDemoStatus, carplayPaused])
 
   const send = (message: ClientMessage) => {
     if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify(message))
