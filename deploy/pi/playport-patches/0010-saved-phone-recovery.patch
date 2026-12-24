@@ -11,9 +11,9 @@
 +    private val holdFile = System.getenv("PLAYPORT_OUTBOUND_HOLD_FILE")?.let { Path.of(it) }
 @@ -185,0 +188 @@
 +        hub.wirelessStage = { wireless?.takeIf { it.running }?.progress?.stage ?: "starting" }
-@@ -366,0 +370 @@
+@@ -369,0 +373 @@
 +                            retryFile?.let { Files.deleteIfExists(it) }
-@@ -371,2 +375,13 @@
+@@ -374,2 +378,13 @@
 -                        if (!shouldRetryWireless(
 -                                bootstrapRunning = wireless?.running == true,
 +                        val current = wireless
@@ -29,7 +29,7 @@
 +                        val manual = progress?.stale() == true && retryFile != null && Files.deleteIfExists(retryFile)
 +                        if (!manual && !shouldRetryWireless(
 +                                bootstrapRunning = current?.running == true,
-@@ -377 +392,2 @@
+@@ -380 +395,2 @@
 -                        log.info("no CarPlay session; re-inviting the iPhone over Bluetooth/Wi-Fi")
 +                        if (activeSession != null || current !== wireless || current?.progress !== progress) continue
 +                        log.info("re-inviting the saved iPhone stage={} manual={}", progress?.stage, manual)
@@ -42,7 +42,7 @@
 +            progress = WirelessProgress("bluetooth")
 @@ -72,0 +76 @@
 +            progress = WirelessProgress("handshake")
-@@ -108 +112,4 @@
+@@ -107 +111,4 @@
 -                onReady = { log.info("wireless bootstrap accepted by the iPhone; waiting for the Wi-Fi handoff") },
 +                onReady = {
 +                    progress = WirelessProgress("wifi")

@@ -30,15 +30,16 @@
 +                        identification = identification.copy(locationInformationEnabled = gps != null),
 @@ -324,0 +331 @@
 +                        locationProvider = gps,
+@@ -328 +335,4 @@
+-                        onProgress = { log.debug("iAP tunnel $it") },
++                        onProgress = {
++                            if (it.contains("location-information")) log.info("Wi-Fi {}", it)
++                            else log.debug("iAP tunnel $it")
++                        },
 --- a/server/src/main/kotlin/com/playport/server/WirelessBootstrap.kt
 +++ b/server/src/main/kotlin/com/playport/server/WirelessBootstrap.kt
 @@ -75,0 +76 @@
-+            val demoProvider = server.locationDemo?.provider("bluetooth")
-@@ -84 +85 @@
--            )
-+            ).copy(locationInformationEnabled = demoProvider != null)
-@@ -104,0 +106 @@
-+                locationProvider = demoProvider,
++            // Advertise GPS only on the live Wi-Fi tunnel. iOS can bind it to Bluetooth otherwise.
 --- /dev/null
 +++ b/server/src/main/kotlin/com/playport/server/LocationDemo.kt
 @@ -0,0 +1,113 @@
@@ -106,7 +107,7 @@
 +    @Synchronized fun disconnected() = finish("disconnected")
 +
 +    // The phone may subscribe before the button is tapped. A subscription alone emits no fixes.
-+    // A lingering Bluetooth subscription must never starve the new Wi-Fi tunnel.
++    // Each Wi-Fi tunnel requires its own subscription.
 +    fun provider(link: String): Iap2LocationProvider = object : Iap2LocationProvider {
 +        private var subscribed = false
 +        private var pending: Run? = null
@@ -133,7 +134,7 @@
 +            NmeaLocationEncoder.encode(position.copy(timestampMillis = System.currentTimeMillis()))
 +        }
 +
-+        override fun locationQueued() = synchronized(this@LocationDemo) {
++        override fun locationQueued(): Unit = synchronized(this@LocationDemo) {
 +            val test = pending ?: return
 +            pending = null
 +            val now = clock()
@@ -168,7 +169,7 @@
 +    private var now = 10_000L
 +    private val demo = LocationDemo({ live }, { now })
 +    private val owner = Any()
-+    private val bt = demo.provider("bluetooth")
++    private val other = demo.provider("second-wifi")
 +    private val wifi = demo.provider("wifi")
 +    private fun pulse() = demo.control(owner, "locationDemoPulse")
 +    private fun arm() = assertEquals("waiting", demo.control(owner, "locationDemoStart"))
@@ -180,7 +181,7 @@
 +        assertEquals("unavailable", demo.control(owner, "locationDemoStart"))
 +        live = true
 +        arm()
-+        assertNull(bt.latestNmea())
++        assertNull(other.latestNmea())
 +        val fix = wifi.latestNmea()!!
 +        assertTrue(fix.startsWith("\$GPGGA,"))
 +        assertTrue(fix.contains(",3853.3264,N,07701.1902,W,1,"))
@@ -198,14 +199,14 @@
 +
 +    @Test fun stoppingRevokesBothChannelsAndLateCallbacksCannotConfirmANewRun() {
 +        arm()
-+        bt.start()
++        other.start()
 +        wifi.start()
-+        assertNotNull(bt.latestNmea())
++        assertNotNull(other.latestNmea())
 +        assertNotNull(wifi.latestNmea())
 +        assertEquals("unavailable", demo.control(Any(), "locationDemoStop"))
 +        assertEquals("stopped", demo.control(owner, "locationDemoStop"))
 +        now += 1_000
-+        assertNull(bt.latestNmea())
++        assertNull(other.latestNmea())
 +        assertNull(wifi.latestNmea())
 +        arm()
 +        wifi.locationQueued()
@@ -277,5 +278,9 @@
 +    fun locationQueued() {}
 --- a/protocol/src/main/java/com/shilapi/xcertplay/transport/Iap2WirelessControlClient.kt
 +++ b/protocol/src/main/java/com/shilapi/xcertplay/transport/Iap2WirelessControlClient.kt
-@@ -256,0 +257 @@
+@@ -215 +215,2 @@
+-                        onProgress("iap2 rx=0xfffa start-location-information")
++                        val fields = runCatching { incoming.body().asList().take(16).map { it.id } }.getOrNull()
++                        onProgress("iap2 rx=0xfffa start-location-information fields=$fields")
+@@ -256,0 +258 @@
 +        provider.locationQueued()
