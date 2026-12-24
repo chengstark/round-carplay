@@ -5,6 +5,7 @@ import type { SystemUpdateStatus } from '../../../main/update/SystemUpdateServic
 import './SystemMenu.css'
 import { readDeveloperControls, saveDeveloperControls } from '../developerControls'
 import { switchWifiModeConfirmed } from '../wifiModeSwitch'
+import type { useLocationDemo } from '../useLocationDemo'
 
 type Page = 'home' | 'wifi' | 'system' | 'developer' | 'location'
 type PhoneStatus = { state: string; message: string; code?: string; connected?: boolean }
@@ -12,7 +13,7 @@ type Props = {
   bigmapDefaultMode: boolean
   onBigmapDefaultModeChange(value: boolean): void
   carplayLive: boolean
-  onStartLocationDemo(): void
+  locationTest: ReturnType<typeof useLocationDemo>
   onClose(): void
 }
 const titles: Record<Page, string> = { home: 'Settings', wifi: 'Wi-Fi', system: 'System', developer: 'Developer', location: 'Test location' }
@@ -27,10 +28,16 @@ export function SettingsIcon({ name }: { name: 'back' | 'wifi' | 'system' | 'nex
   return <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]} /></svg>
 }
 
-export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChange, carplayLive, onStartLocationDemo, onClose }: Props): React.JSX.Element {
+export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChange, carplayLive, locationTest, onClose }: Props): React.JSX.Element {
   const [page, setPage] = useState<Page>('home')
   const [developer, setDeveloper] = useState(readDeveloperControls)
+  // Only dismiss the confirmation after the receiver has queued a location.
+  // Opening Settings again must never close it automatically.
+  useEffect(() => {
+    if (page === 'location' && locationTest.sending) onClose()
+  }, [page, locationTest.sending, onClose])
   const changeDeveloper = (value: typeof developer) => {
+    if (!value.enabled && locationTest.active) locationTest.stop()
     const next = { ...value, showMousePointer: value.enabled && value.showMousePointer }
     setDeveloper(next)
     saveDeveloperControls(next)
@@ -200,6 +207,12 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
       ? 'Wait for maintenance to finish.'
       : !wifiMode?.available || modeUnconfirmed ? 'Waiting for Wi-Fi mode confirmation.'
       : !carplayLive || wifiMode.mode !== 'carplay' || !wifiMode.connected ? 'Connect your iPhone in CarPlay mode first.' : ''
+  const stopLocation = locationTest.active && (
+    <div className="settings-note" role="status">
+      <p>{locationTest.label}</p>
+      <button type="button" className="settings-action settings-primary" onClick={locationTest.stop}>Stop test location</button>
+    </div>
+  )
   useEffect(() => {
     if (!updating) return
     const timer = window.setInterval(() => {
@@ -227,6 +240,8 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
 
       <div className={`settings-body ${page === 'home' ? 'settings-home' : ''}`} key={page + (selected?.ssid || '')} tabIndex={-1}>
         {page === 'home' && <>
+          {stopLocation}
+          {locationTest.notice && <p className="settings-note" role="status">{locationTest.notice}</p>}
           <div className="settings-display-mode">
             <button type="button" className="settings-action settings-secondary" role="switch"
               id="bigmap-default-mode" aria-label="Big map default mode" aria-checked={bigmapDefaultMode}
@@ -301,9 +316,12 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
             Show mouse pointer: {developer.showMousePointer ? 'On' : 'Off'}
           </button>
           <p className="settings-note">Use the pointer for testing with a mouse. Touch controls work with it hidden.</p>
-          <button type="button" className="settings-action settings-secondary" id="test-location"
-            disabled={!!locationBlocked} onClick={() => setPage('location')}>Test location</button>
-          {locationBlocked && <p className="settings-note">{locationBlocked}</p>}
+          {stopLocation || <>
+            <button type="button" className="settings-action settings-secondary" id="test-location"
+              disabled={!!locationBlocked} onClick={() => setPage('location')}>Test location</button>
+            {locationBlocked && <p className="settings-note">{locationBlocked}</p>}
+            {locationTest.notice && <p className="settings-note" role="status">{locationTest.notice}</p>}
+          </>}
           <p className="settings-eyebrow">WI-FI MODE</p>
           <p className="settings-note settings-mode-status" role="status" aria-live="polite" aria-busy={modeChanging}>
             {modeUnconfirmed && !modeChanging ? 'Wi-Fi status unavailable. Retrying…' : modeMessage || (updating ? 'Installing an update. Wi-Fi controls will be available when it finishes.'
@@ -342,12 +360,15 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
 
         {page === 'location' && (
           <div className="settings-confirm">
-            <h2>Parked and ready?</h2>
-            <p className="settings-description">CarPlay will reconnect. Your iPhone apps may use a fictional location in Berlin for two minutes. Verify your real position before driving.</p>
-            {locationBlocked && <p className="settings-note" role="status">{locationBlocked}</p>}
-            <button type="button" className="settings-action settings-primary" disabled={!!locationBlocked}
-              onClick={onStartLocationDemo}>I’m parked · Start demo</button>
-            <button type="button" className="settings-action settings-secondary" onClick={back}>Cancel</button>
+            <h2>National Air and Space Museum</h2>
+            <p className="settings-description">Jefferson Drive · Washington, DC</p>
+            {stopLocation || <>
+              <p className="settings-description">Your iPhone apps may use this fixed position for five minutes. Stop in Settings and verify your real location before driving.</p>
+              {(locationTest.notice || locationBlocked) && <p className="settings-note" role="status">{locationTest.notice || locationBlocked}</p>}
+              <button type="button" className="settings-action settings-primary" disabled={!!locationBlocked}
+                onClick={locationTest.start}>I’m parked · Use this location</button>
+              <button type="button" className="settings-action settings-secondary" onClick={back}>Cancel</button>
+            </>}
           </div>
         )}
 

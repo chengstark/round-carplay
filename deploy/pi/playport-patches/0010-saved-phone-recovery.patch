@@ -6,14 +6,14 @@
 +        put("wirelessStage", kotlinx.serialization.json.JsonPrimitive(wirelessStage()))
 --- a/server/src/main/kotlin/com/playport/server/CarPlayServer.kt
 +++ b/server/src/main/kotlin/com/playport/server/CarPlayServer.kt
-@@ -69,0 +70,2 @@
+@@ -71,0 +72,2 @@
 +    private val retryFile = System.getenv("PLAYPORT_RETRY_FILE")?.let { Path.of(it) }
 +    private val holdFile = System.getenv("PLAYPORT_OUTBOUND_HOLD_FILE")?.let { Path.of(it) }
-@@ -183,0 +186 @@
+@@ -185,0 +188 @@
 +        hub.wirelessStage = { wireless?.takeIf { it.running }?.progress?.stage ?: "starting" }
-@@ -371,0 +375 @@
+@@ -366,0 +370 @@
 +                            retryFile?.let { Files.deleteIfExists(it) }
-@@ -376,2 +380,13 @@
+@@ -371,2 +375,13 @@
 -                        if (!shouldRetryWireless(
 -                                bootstrapRunning = wireless?.running == true,
 +                        val current = wireless
@@ -29,7 +29,7 @@
 +                        val manual = progress?.stale() == true && retryFile != null && Files.deleteIfExists(retryFile)
 +                        if (!manual && !shouldRetryWireless(
 +                                bootstrapRunning = current?.running == true,
-@@ -382 +397,2 @@
+@@ -377 +392,2 @@
 -                        log.info("no CarPlay session; re-inviting the iPhone over Bluetooth/Wi-Fi")
 +                        if (activeSession != null || current !== wireless || current?.progress !== progress) continue
 +                        log.info("re-inviting the saved iPhone stage={} manual={}", progress?.stage, manual)

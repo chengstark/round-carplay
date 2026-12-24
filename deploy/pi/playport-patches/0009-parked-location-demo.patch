@@ -15,27 +15,25 @@
 +                    onLocationDemo?.invoke(client, "locationDemoStop")
 --- a/server/src/main/kotlin/com/playport/server/CarPlayServer.kt
 +++ b/server/src/main/kotlin/com/playport/server/CarPlayServer.kt
-@@ -61,0 +62 @@
-+    internal val locationDemo = LocationDemo(live = { activeSession != null })
-@@ -147,0 +149 @@
-+            locationDemo.disconnected()
-@@ -181,0 +184,3 @@
-+        if (config.wireless && System.getenv("PLAYPORT_ENABLE_PARKED_DEMO") == "1") {
-+            hub.onLocationDemo = locationDemo::control
-+        }
-@@ -324,0 +330 @@
-+                        locationProvider = if (identification.locationInformationEnabled) locationDemo.provider() else null,
-@@ -358,0 +365,6 @@
-+                        if (locationDemo.needsReconnect()) {
-+                            log.info("Parked demo capability changed, renegotiating CarPlay")
-+                            activeSession?.close()
-+                            restartWireless()
-+                            continue
-+                        }
+@@ -61,0 +62,3 @@
++    internal val locationDemo = if (config.wireless && System.getenv("PLAYPORT_ENABLE_PARKED_DEMO") == "1") {
++        LocationDemo(live = { activeSession != null })
++    } else null
+@@ -147,0 +151 @@
++            locationDemo?.disconnected()
+@@ -181,0 +186 @@
++        locationDemo?.let { hub.onLocationDemo = it::control }
+@@ -318,0 +324 @@
++                    val gps = locationDemo?.provider("wifi")
+@@ -323 +329 @@
+-                        identification = identification,
++                        identification = identification.copy(locationInformationEnabled = gps != null),
+@@ -324,0 +331 @@
++                        locationProvider = gps,
 --- a/server/src/main/kotlin/com/playport/server/WirelessBootstrap.kt
 +++ b/server/src/main/kotlin/com/playport/server/WirelessBootstrap.kt
 @@ -75,0 +76 @@
-+            val demoProvider = server.locationDemo.provider()
++            val demoProvider = server.locationDemo?.provider("bluetooth")
 @@ -84 +85 @@
 -            )
 +            ).copy(locationInformationEnabled = demoProvider != null)
@@ -43,41 +41,43 @@
 +                locationProvider = demoProvider,
 --- /dev/null
 +++ b/server/src/main/kotlin/com/playport/server/LocationDemo.kt
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,113 @@
 +package com.playport.server
 +
++import com.shilapi.xcertplay.transport.CarPlayLocationFix
 +import com.shilapi.xcertplay.transport.Iap2LocationProvider
 +import com.shilapi.xcertplay.transport.NmeaLocationEncoder
++import org.slf4j.LoggerFactory
 +
-+/** One parked test, owned by the kiosk socket. No saved flag, coordinates or background timer. */
++/** A parked photo test. Advertise support at handshake, never cycle the CarPlay session. */
 +internal class LocationDemo(
 +    private val live: () -> Boolean,
 +    private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
 +) {
++    private val log = LoggerFactory.getLogger("photo-location")
 +    private class Run(val owner: Any, val created: Long) {
 +        var lastPulse = created
-+        var firstFix: Long? = null
-+        var lastFix: Long? = null
++        var lastSent: Long? = null
++        var sent = 0
 +    }
-+
 +    private var run: Run? = null
-+    private var advertised: Run? = null
 +    private var result = "stopped"
 +
 +    private fun finish(reason: String) {
++        val test = run ?: return
++        log.info("Photo location ended reason={} messages={}", reason, test.sent)
 +        run = null
 +        result = reason
 +    }
 +
-+    // Checked on every sample too. Expired grants cannot be revived by a late heartbeat.
++    // Every send and UI poll checks the same monotonic deadline. A late pulse cannot revive it.
 +    private fun current(now: Long): Run? {
 +        val test = run ?: return null
-+        val start = test.firstFix
 +        when {
++            !live() -> finish("disconnected")
 +            now - test.lastPulse >= 8_000 -> finish("expired")
-+            start == null && now - test.created >= 60_000 -> finish(if (live()) "noFix" else "noSession")
-+            start != null && now - start >= DemoRoute.DURATION_MS -> finish("complete")
-+            start != null && !live() -> finish("disconnected")
++            now - test.created >= DURATION_MS -> finish("complete")
++            now - (test.lastSent ?: test.created) >= 30_000 -> finish("noFix")
 +        }
 +        return run
 +    }
@@ -86,9 +86,10 @@
 +        val now = clock()
 +        val test = current(now)
 +        if (command == "locationDemoStart") {
-+            if (test != null || advertised != null || !live()) return "unavailable"
++            if (test != null || !live()) return "unavailable"
 +            run = Run(owner, now)
-+            return "reconnecting"
++            log.info("Photo location requested by kiosk")
++            return "waiting"
 +        }
 +        if (test == null) return result
 +        if (test.owner !== owner) return "unavailable"
@@ -98,153 +99,65 @@
 +        }
 +        if (command != "locationDemoPulse") return "unavailable"
 +        test.lastPulse = now
-+        if (test !== advertised || !live()) return "reconnecting"
-+        val first = test.firstFix ?: return "waiting"
-+        if (now - (test.lastFix ?: first) > 3_000) return "waiting"
-+        return "sending:" + ((DemoRoute.DURATION_MS - now + first + 999) / 1000)
++        if (now - (test.lastSent ?: return "waiting") > 3_000) return "waiting"
++        return "sending:" + ((DURATION_MS - now + test.created + 999) / 1000)
 +    }
 +
-+    @Synchronized fun disconnected() {
-+        if (run?.firstFix != null) finish("disconnected")
-+    }
++    @Synchronized fun disconnected() = finish("disconnected")
 +
-+    /** Only the wireless supervisor renegotiates accessory capabilities. */
-+    @Synchronized fun needsReconnect(): Boolean {
-+        val desired = current(clock())
-+        if (advertised === desired) return false
-+        advertised = desired
-+        return true
-+    }
++    // The phone may subscribe before the button is tapped. A subscription alone emits no fixes.
++    // A lingering Bluetooth subscription must never starve the new Wi-Fi tunnel.
++    fun provider(link: String): Iap2LocationProvider = object : Iap2LocationProvider {
++        private var subscribed = false
++        private var pending: Run? = null
++        private var lastSample: Long? = null
 +
-+    /** Separate subscriptions for RFCOMM and the Wi-Fi tunnel, bound to this run only. */
-+    @Synchronized fun provider(): Iap2LocationProvider? {
-+        val test = current(clock()) ?: return null
-+        if (test !== advertised) return null
-+        return object : Iap2LocationProvider {
-+            private var subscribed = false
-+            private var sentAt: Long? = null
-+            override fun start(): Boolean = synchronized(this@LocationDemo) {
-+                subscribed = current(clock()) === test
-+                subscribed
-+            }
++        override fun start(): Boolean = synchronized(this@LocationDemo) {
++            log.info("iPhone requested location via {}", link)
++            subscribed = true
++            true
++        }
 +
-+            override fun stop() = synchronized(this@LocationDemo) { subscribed = false }
++        override fun stop() = synchronized(this@LocationDemo) {
++            subscribed = false
++            pending = null
++            log.info("iPhone stopped location via {}", link)
++        }
 +
-+            override fun latestNmea(): String? = synchronized(this@LocationDemo) {
-+                val now = clock()
-+                if (!subscribed || current(now) !== test || !live()) return null
-+                // iAP can poll on every incoming message. Send at most one fix a second.
-+                if (sentAt?.let { now - it < 1_000 } == true) return null
-+                val first = test.firstFix ?: now.also { test.firstFix = it }
-+                sentAt = now
-+                test.lastFix = now
-+                NmeaLocationEncoder.encode(DemoRoute.fix(now - first, System.currentTimeMillis()))
-+            }
++        override fun latestNmea(): String? = synchronized(this@LocationDemo) {
++            val now = clock()
++            val test = current(now) ?: return null
++            if (!subscribed || lastSample?.let { now - it < 1_000 } == true) return null
++            lastSample = now
++            pending = test
++            NmeaLocationEncoder.encode(position.copy(timestampMillis = System.currentTimeMillis()))
++        }
++
++        override fun locationQueued() = synchronized(this@LocationDemo) {
++            val test = pending ?: return
++            pending = null
++            val now = clock()
++            if (current(now) !== test) return
++            if (test.sent == 0) log.info("First photo location queued via {}", link)
++            test.sent++
++            test.lastSent = now
 +        }
 +    }
-+}
---- /dev/null
-+++ b/server/src/main/kotlin/com/playport/server/DemoRoute.kt
-@@ -0,0 +1,48 @@
-+package com.playport.server
 +
-+import com.shilapi.xcertplay.transport.CarPlayLocationFix
-+import kotlin.math.PI
-+import kotlin.math.atan2
-+import kotlin.math.cos
-+import kotlin.math.hypot
-+import kotlin.math.sin
-+
-+/** Fictional oval over Berlin's public Tempelhofer Feld. It follows no real road. */
-+internal object DemoRoute {
-+    const val DURATION_MS = 120_000L
-+    private const val LATITUDE = 52.473
-+    private const val LONGITUDE = 13.403
-+    private const val EARTH_RADIUS_M = 6_371_000.0
-+    private const val EAST_RADIUS_M = 180.0
-+    private const val NORTH_RADIUS_M = 145.0
-+    private const val START_HOLD_S = 8.0
-+    private const val END_HOLD_S = 2.0
-+    private const val RAMP_S = 10.0
-+    private const val MOVING_S = DURATION_MS / 1000.0 - START_HOLD_S - END_HOLD_S
-+    private const val RATE = 2 * PI / (MOVING_S - RAMP_S)
-+
-+    fun fix(elapsedMs: Long, nowMs: Long): CarPlayLocationFix {
-+        val t = (elapsedMs / 1000.0 - START_HOLD_S).coerceIn(0.0, MOVING_S)
-+        val remaining = MOVING_S - t
-+        // Integrate the two linear speed ramps so the final stop is exactly one lap.
-+        val angle = when {
-+            t < RAMP_S -> RATE * t * t / (2 * RAMP_S)
-+            remaining < RAMP_S -> -RATE * remaining * remaining / (2 * RAMP_S)
-+            else -> RATE * (t - RAMP_S / 2)
-+        }
-+        val angularSpeed = RATE * minOf(t, remaining, RAMP_S) / RAMP_S
-+        val east = EAST_RADIUS_M * sin(angle)
-+        val north = NORTH_RADIUS_M * cos(angle)
-+        // The tangent preserves the direction of travel while stationary.
-+        val eastTangent = EAST_RADIUS_M * cos(angle)
-+        val northTangent = -NORTH_RADIUS_M * sin(angle)
-+        return CarPlayLocationFix(
-+            latitudeDegrees = LATITUDE + Math.toDegrees(north / EARTH_RADIUS_M),
-+            longitudeDegrees = LONGITUDE + Math.toDegrees(east / (EARTH_RADIUS_M * cos(Math.toRadians(LATITUDE)))),
-+            bearingDegrees = (Math.toDegrees(atan2(eastTangent, northTangent)) + 360.0) % 360.0,
-+            speedMetersPerSecond = angularSpeed * hypot(eastTangent, northTangent),
++    companion object {
++        private const val DURATION_MS = 300_000L
++        // Jefferson Drive, National Air and Space Museum, Washington, DC (NPS north entrance).
++        private val position = CarPlayLocationFix(
++            latitudeDegrees = 38.888774,
++            longitudeDegrees = -77.019836,
++            speedMetersPerSecond = 0.0,
 +            accuracyMeters = 5.0,
-+            timestampMillis = nowMs,
 +        )
 +    }
 +}
 --- /dev/null
-+++ b/server/src/test/kotlin/com/playport/server/DemoRouteTest.kt
-@@ -0,0 +1,45 @@
-+package com.playport.server
-+
-+import org.junit.Assert.assertEquals
-+import org.junit.Assert.assertTrue
-+import org.junit.Test
-+import kotlin.math.atan2
-+import kotlin.math.cos
-+import kotlin.math.hypot
-+
-+class DemoRouteTest {
-+    private val now = 1_800_000_000_000L
-+
-+    @Test fun holdsForEightSecondsAndStopsAtTheStartWithoutRepeating() {
-+        assertEquals(120_000L, DemoRoute.DURATION_MS)
-+        val start = DemoRoute.fix(0, now)
-+        assertEquals(0.0, start.speedMetersPerSecond!!, 0.0)
-+        assertEquals(90.0, start.bearingDegrees!!, 0.001)
-+        for (elapsed in listOf(Long.MIN_VALUE, 8_000L, 118_000L, 120_000L, Long.MAX_VALUE)) {
-+            assertEquals(start, DemoRoute.fix(elapsed, now))
-+        }
-+        assertTrue(DemoRoute.fix(9_000, now).speedMetersPerSecond!! > 0.0)
-+        assertTrue(DemoRoute.fix(117_000, now).speedMetersPerSecond!! > 0.0)
-+        assertTrue(DemoRoute.fix(63_000, now).latitudeDegrees < start.latitudeDegrees)
-+    }
-+
-+    @Test fun speedAndCourseFollowTheActualDisplacement() {
-+        val radius = 6_371_000.0
-+        for (ms in 9_000L..117_000L step 1_000L) {
-+            val fix = DemoRoute.fix(ms, now + ms)
-+            val before = DemoRoute.fix(ms - 50, now)
-+            val after = DemoRoute.fix(ms + 50, now)
-+            val north = radius * Math.toRadians(after.latitudeDegrees - before.latitudeDegrees)
-+            val east = radius * Math.toRadians(after.longitudeDegrees - before.longitudeDegrees) *
-+                cos(Math.toRadians(fix.latitudeDegrees))
-+            val course = (Math.toDegrees(atan2(east, north)) + 360.0) % 360.0
-+            val speed = fix.speedMetersPerSecond!!
-+            val bearing = fix.bearingDegrees!!
-+            assertEquals(now + ms, fix.timestampMillis!!)
-+            assertTrue(speed > 0.0 && speed < 12.0)
-+            assertTrue(bearing >= 0.0 && bearing < 360.0)
-+            assertEquals(hypot(east, north) / 0.1, speed, 0.03)
-+            assertEquals(0.0, Math.IEEEremainder(course - bearing, 360.0), 0.02)
-+        }
-+    }
-+}
---- /dev/null
 +++ b/server/src/test/kotlin/com/playport/server/LocationDemoTest.kt
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,111 @@
 +package com.playport.server
 +
 +import org.junit.Assert.*
@@ -255,107 +168,114 @@
 +    private var now = 10_000L
 +    private val demo = LocationDemo({ live }, { now })
 +    private val owner = Any()
++    private val bt = demo.provider("bluetooth")
++    private val wifi = demo.provider("wifi")
 +    private fun pulse() = demo.control(owner, "locationDemoPulse")
++    private fun arm() = assertEquals("waiting", demo.control(owner, "locationDemoStart"))
 +
-+    private fun arm() {
-+        assertEquals("reconnecting", demo.control(owner, "locationDemoStart"))
-+        assertNull(demo.provider())
-+        assertTrue(demo.needsReconnect())
-+        assertFalse(demo.needsReconnect())
-+    }
-+
-+    @Test fun noCapabilityBeforeExplicitStartAndNoFixUntilSubscribedAndLive() {
-+        assertNull(demo.provider())
++    @Test fun subscriptionBeforeActivationDoesNotSendOrRequireReconnect() {
++        assertTrue(wifi.start())
++        assertNull(wifi.latestNmea())
 +        live = false
 +        assertEquals("unavailable", demo.control(owner, "locationDemoStart"))
-+        assertFalse(demo.needsReconnect())
 +        live = true
 +        arm()
-+        val gps = demo.provider()!!
-+        assertNull(gps.latestNmea())
-+        live = false
-+        demo.disconnected() // deliberate reconnect at the start
-+        assertTrue(gps.start())
-+        assertNull(gps.latestNmea())
-+        live = true
++        assertNull(bt.latestNmea())
++        val fix = wifi.latestNmea()!!
++        assertTrue(fix.startsWith("\$GPGGA,"))
++        assertTrue(fix.contains(",3853.3264,N,07701.1902,W,1,"))
++        assertTrue(fix.contains(",A,3853.3264,N,07701.1902,W,0.00,"))
 +        assertEquals("waiting", pulse())
-+        val pair = gps.latestNmea()!!
-+        assertTrue(pair.startsWith("\$GPGGA,") && pair.contains("\r\n\$GPRMC,"))
-+        assertEquals("sending:120", pulse())
-+        assertNull(gps.latestNmea())
++        wifi.locationQueued()
++        assertEquals("sending:300", pulse())
++        assertNull(wifi.latestNmea())
 +        now += 1_000
-+        assertNotNull(gps.latestNmea())
-+        gps.stop()
++        assertTrue(wifi.latestNmea()!!.contains(",A,3853.3264,N,07701.1902,W,0.00,"))
++        wifi.stop()
 +        now += 1_000
-+        assertNull(gps.latestNmea())
-+        assertTrue(demo.provider()!!.let { it.start() && it.latestNmea() != null })
++        assertNull(wifi.latestNmea())
 +    }
 +
-+    @Test fun stopRevokesBothChannelsAndOldRunCannotPublishIntoTheNext() {
++    @Test fun stoppingRevokesBothChannelsAndLateCallbacksCannotConfirmANewRun() {
 +        arm()
-+        val old = demo.provider()!!
-+        val tunnel = demo.provider()!!
-+        old.start()
-+        tunnel.start()
++        bt.start()
++        wifi.start()
++        assertNotNull(bt.latestNmea())
++        assertNotNull(wifi.latestNmea())
 +        assertEquals("unavailable", demo.control(Any(), "locationDemoStop"))
-+        assertNotNull(tunnel.latestNmea())
 +        assertEquals("stopped", demo.control(owner, "locationDemoStop"))
 +        now += 1_000
-+        assertNull(old.latestNmea())
-+        assertNull(tunnel.latestNmea())
-+        assertTrue(demo.needsReconnect())
-+        assertFalse(demo.needsReconnect())
++        assertNull(bt.latestNmea())
++        assertNull(wifi.latestNmea())
 +        arm()
-+        assertFalse(old.start())
-+        assertNull(tunnel.latestNmea())
++        wifi.locationQueued()
++        assertEquals("waiting", pulse())
++        assertNotNull(wifi.latestNmea())
++        wifi.locationQueued()
++        assertEquals("sending:300", pulse())
 +    }
 +
 +    @Test fun anExpiredKioskCannotResume() {
 +        arm()
-+        val gps = demo.provider()!!
-+        gps.start()
-+        assertNotNull(gps.latestNmea())
++        wifi.start()
++        assertNotNull(wifi.latestNmea())
 +        now += 6_000
 +        assertEquals("unavailable", demo.control(Any(), "locationDemoPulse"))
 +        now += 2_000
-+        assertNull(gps.latestNmea())
++        assertNull(wifi.latestNmea())
 +        assertEquals("expired", pulse())
-+        assertTrue(demo.needsReconnect())
-+        assertNull(demo.provider())
 +    }
 +
-+    @Test fun parkedTestEndsWithoutPhoneSubscription() {
++    @Test fun stopWithoutPhoneSubscriptionOrWhenUpdatesStall() {
 +        arm()
-+        repeat(12) { now += 5_000; pulse() }
++        repeat(6) { now += 5_000; pulse() }
 +        assertEquals("noFix", pulse())
-+        assertNull(demo.provider())
-+        assertTrue(demo.needsReconnect())
++        arm()
++        wifi.start()
++        assertNotNull(wifi.latestNmea())
++        wifi.locationQueued()
++        now += 4_000
++        assertEquals("waiting", pulse())
++        repeat(6) { now += 5_000; pulse() }
++        assertEquals("noFix", pulse())
++        assertNull(wifi.latestNmea())
 +    }
 +
-+    @Test fun lossOfCarplayEndsTheTestAfterFirstFix() {
++    @Test fun disconnectStopsEvenIfWaitingForTheFirstFix() {
 +        arm()
-+        val gps = demo.provider()!!
-+        gps.start()
-+        assertNotNull(gps.latestNmea())
-+        live = false
 +        demo.disconnected()
-+        live = true
++        assertEquals("disconnected", pulse())
++        arm()
++        wifi.start()
++        assertNotNull(wifi.latestNmea())
++        wifi.locationQueued()
++        live = false
 +        now += 1_000
-+        assertNull(gps.latestNmea())
++        assertNull(wifi.latestNmea())
++        live = true
 +        assertEquals("disconnected", pulse())
 +    }
 +
-+    @Test fun heartbeatCannotExtendTheRoute() {
++    @Test fun heartbeatCannotExtendTheFiveMinuteLimit() {
 +        arm()
-+        val gps = demo.provider()!!
-+        gps.start()
-+        repeat(120) {
-+            assertNotNull(gps.latestNmea())
-+            assertEquals("sending:" + (120 - it), pulse())
++        wifi.start()
++        repeat(300) {
++            assertTrue(wifi.latestNmea()!!.contains(",A,3853.3264,N,07701.1902,W,0.00,"))
++            wifi.locationQueued()
++            assertEquals("sending:" + (300 - it), pulse())
 +            now += 1_000
 +        }
-+        assertNull(gps.latestNmea())
++        assertNull(wifi.latestNmea())
 +        assertEquals("complete", pulse())
-+        assertTrue(demo.needsReconnect())
 +    }
 +}
+--- a/protocol/src/main/java/com/shilapi/xcertplay/transport/Iap2LocationClient.kt
++++ b/protocol/src/main/java/com/shilapi/xcertplay/transport/Iap2LocationClient.kt
+@@ -37,0 +38,3 @@
++
++    /** Queued to the iAP link. The phone still decides whether to use a sample. */
++    fun locationQueued() {}
+--- a/protocol/src/main/java/com/shilapi/xcertplay/transport/Iap2WirelessControlClient.kt
++++ b/protocol/src/main/java/com/shilapi/xcertplay/transport/Iap2WirelessControlClient.kt
+@@ -256,0 +257 @@
++        provider.locationQueued()
