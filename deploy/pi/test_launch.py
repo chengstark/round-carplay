@@ -116,6 +116,9 @@ class LaunchTests(unittest.TestCase):
         command, argv, _env = execute.call_args.args
         self.assertEqual(command, '/usr/bin/cage')
         self.assertIn('-s', argv)
+        self.assertEqual(argv[3:6], [launch.sys.executable, str(self.root / 'current/deploy/kiosk_watchdog.py'),
+                                     '/usr/bin/chromium'])
+        self.assertNotIn('--disable-hang-monitor', argv)
         self.assertIn('/usr/bin/chromium', argv)
         self.assertIn('--app=http://127.0.0.1:4000/', argv)
         self.assertIn('--disable-gpu-rasterization', argv)

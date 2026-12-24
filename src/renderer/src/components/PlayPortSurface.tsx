@@ -110,6 +110,7 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
   useEffect(() => { trace('player.connection', { connection, paused: carplayPaused }) }, [connection, carplayPaused])
   useEffect(() => { trace('player.presentation', { view: visibleView, fullCarPlay, mapExpanded }) }, [visibleView, fullCarPlay, mapExpanded])
   const [error, setError] = useState('')
+  useEffect(() => { if (error) trace('player.error', { message: error }) }, [error])
   const [vehicle, setVehicle] = useState<VehicleUiSnapshot | null>(null)
   const [speed, setSpeed] = useState<SpeedReading>(EMPTY_SPEED)
   const speedReader = useRef<SpeedReader | null>(null)
@@ -442,7 +443,7 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
       {(carplayPaused || connection !== 'live') && (
         <div className="playport-connection" role="status">
           <strong>{carplayPaused ? 'Internet mode' : connection === 'connecting' ? 'Connecting to CarPlay' : 'Waiting for iPhone'}</strong>
-          {carplayPaused ? <span>CarPlay is paused. Choose CarPlay mode in Settings → Developer.</span> : error && <span>{error}</span>}
+          {carplayPaused ? <span>CarPlay is paused. Choose CarPlay mode in Settings → Developer.</span> : error && <span>Reconnecting to CarPlay…</span>}
         </div>
       )}
     </main>

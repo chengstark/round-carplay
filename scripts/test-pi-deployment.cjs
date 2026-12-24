@@ -69,7 +69,8 @@ test('standalone Pi backend: current UI/settings, authenticated PlayPort bridge,
   })
   const ui = path.join(temporary, 'ui')
   mkdirSync(ui)
-  writeFileSync(path.join(ui, 'index.html'), '<title>current-round-dashboard</title>')
+  const dashboard = '<html><head><title>current-round-dashboard</title></head><body><div id="root"></div></body></html>'
+  writeFileSync(path.join(ui, 'index.html'), dashboard)
   const port = await freePort()
   const base = `http://127.0.0.1:${port}`
   const cursorRefresh = path.join(temporary, 'cursor-refresh')
@@ -97,6 +98,27 @@ test('standalone Pi backend: current UI/settings, authenticated PlayPort bridge,
   const health = await (await fetch(base + '/health')).json()
   assert.equal(health.runtime, 'browser')
   assert.equal(health.playportConfigured, true)
+  const heartbeat = base + '/api/kiosk-heartbeat'
+  const pulse = (origin, marker) => fetch(heartbeat, {
+    method: 'POST', headers: { Origin: origin, 'X-Kiosk-Control': marker }
+  })
+  assert.equal((await pulse('https://untrusted.example', '1')).status, 403)
+  assert.equal((await pulse(base, '0')).status, 403)
+  assert.equal((await (await fetch(heartbeat)).json()).ageMs, null)
+  assert.equal((await pulse(base, '1')).status, 204)
+  const age = (await (await fetch(heartbeat)).json()).ageMs
+  assert.ok(Number.isFinite(age) && age >= 0 && age < 5000)
+  const page = await (await fetch(base)).text()
+  assert.match(page, /id="kiosk-recovery" hidden/)
+  assert.match(page, /kiosk-render-failed/)
+  assert.equal((await fetch(base + '/assets/missing.js')).status, 404)
+  rmSync(path.join(ui, 'index.html'))
+  const missing = await fetch(base)
+  assert.equal(missing.status, 503)
+  const fallback = await missing.text()
+  assert.match(fallback, /Restoring dashboard/)
+  assert.doesNotMatch(fallback, /UI bundle is not installed|id="root"><\/div>/)
+  writeFileSync(path.join(ui, 'index.html'), dashboard)
   const control = (action, origin = base, header = '1') => fetch(base + '/api/kiosk-control?action=' + action, {
     method: 'POST', headers: { Origin: origin, 'X-Kiosk-Control': header }
   })

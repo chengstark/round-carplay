@@ -391,5 +391,5 @@ function cameraErrorMessage(error: unknown): string {
     if (error.name === 'NotReadableError') return 'The USB camera is in use by another application.'
     if (error.name === 'OverconstrainedError') return 'The selected camera mode is not supported.'
   }
-  return error instanceof Error ? error.message : 'Could not start the USB camera.'
+  return 'Could not start the USB camera.'
 }

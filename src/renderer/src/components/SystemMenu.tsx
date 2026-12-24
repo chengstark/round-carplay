@@ -13,7 +13,6 @@ type Props = {
   onClose(): void
 }
 const titles: Record<Page, string> = { home: 'Settings', wifi: 'Wi-Fi', system: 'System', developer: 'Developer' }
-const errorText = (error: unknown) => error instanceof Error ? error.message : String(error)
 
 export function SettingsIcon({ name }: { name: 'back' | 'wifi' | 'system' | 'next' }): React.JSX.Element {
   const paths = {
@@ -98,7 +97,7 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
       setWifiMode(result)
       setModeMessage(result.ok ? '' : result.message || 'Could not change Wi-Fi mode.')
       if (result.ipAddresses) setAddresses(result.ipAddresses)
-    } catch (error) { setModeMessage(errorText(error)) }
+    } catch { setModeMessage('Wi-Fi mode not confirmed. Check the active mode before trying again.') }
     finally { setModeChanging(false); setPendingMode(null) }
   }
   useEffect(() => {
@@ -120,8 +119,8 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
   useEffect(() => {
     let active = true
     const remove = window.carplay.update.onStatus(value => { if (active) setUpdate(value) })
-    void window.carplay.update.getStatus().then(value => { if (active) setUpdate(value) }).catch(error => {
-      if (active) setUpdate({ state: 'error', message: errorText(error) })
+    void window.carplay.update.getStatus().then(value => { if (active) setUpdate(value) }).catch(() => {
+      if (active) setUpdate({ state: 'error', message: 'Update status unavailable.' })
     })
     void window.carplay.network.getIpAddresses().then(value => { if (active) setAddresses(value) }).catch(() => undefined)
     return () => { active = false; remove() }
@@ -135,7 +134,7 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
       setNetworks(value.networks)
       setAddresses(value.ipAddresses)
       setMessage(value.error || (value.available ? '' : 'Wi-Fi is unavailable. Try scanning again.'))
-    } catch (error) { setMessage(errorText(error)) }
+    } catch { setMessage('Could not check nearby networks. Try scanning again.') }
     finally { setScanning(false) }
   }, [])
   useEffect(() => { if (page === 'wifi') void scan() }, [page, scan])
@@ -155,20 +154,20 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
       setMessage(result.message)
       setAddresses(result.ipAddresses)
       if (result.ok) { setSelected(null); setPassword(''); void scan() }
-    } catch (error) { setMessage(errorText(error)) }
+    } catch { setMessage('Connection not confirmed. Check Wi-Fi and try again.') }
     finally { setConnecting(false) }
   }
   const updateSoftware = async () => {
     setUpdate({ state: 'pulling', message: 'Checking and updating…' })
     try { setUpdate(await window.carplay.update.start()) }
-    catch (error) { setUpdate({ state: 'error', message: errorText(error) }) }
+    catch { setUpdate({ state: 'error', message: 'Update not confirmed. Check the update status again.' }) }
   }
   const reboot = async () => {
     setRebooting(true)
     try {
       const result = await window.carplay.update.reboot()
       if (!result.ok) { setUpdate({ state: 'error', message: result.message }); setRebooting(false); setConfirmReboot(false) }
-    } catch (error) { setUpdate({ state: 'error', message: errorText(error) }); setRebooting(false); setConfirmReboot(false) }
+    } catch { setUpdate({ state: 'error', message: 'Restart not confirmed. Try again.' }); setRebooting(false); setConfirmReboot(false) }
   }
   const updating = ['pulling', 'building', 'installing'].includes(update.state)
   useEffect(() => {
@@ -218,7 +217,7 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
                   : { state: 'pairing', message: 'Opening pairing. Follow the device name and code shown here.' })
                 void fetch('/api/phone', { method: 'POST' }).then(response => {
                   if (!response.ok) throw new Error('Phone connection service is unavailable')
-                }).catch(error => setPhone({ state: 'error', message: errorText(error) }))
+                }).catch(() => setPhone({ state: 'error', message: 'Phone connection service unavailable.' }))
               }}>
               {phone.state === 'paused' ? 'CarPlay paused' : phone.state === 'connecting' ? 'Connecting…' : phone.state === 'pairing' ? 'Pairing…' : phone.state === 'paired' ? 'Connect iPhone' : phone.state === 'enrolling' ? 'Finish pairing' : 'Pair iPhone'}
             </button>
@@ -288,7 +287,9 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
                 : wifiMode.connected ? 'Internet Wi-Fi connected. CarPlay is paused.' : 'Internet mode. Choose a network in Settings → Wi-Fi.')}
           </p>
           {developer.enabled && !updating && !modeChanging && (modeUnconfirmed || !wifiMode?.available) &&
-            <button type="button" className="settings-action settings-secondary" onClick={() => window.location.reload()}>
+            <button type="button" className="settings-action settings-secondary" onClick={() => {
+              if (window.dispatchEvent(new Event('kiosk-reload', { cancelable: true }))) window.location.reload()
+            }}>
               Reload dashboard
             </button>}
           <button type="button" id="wifi-mode-carplay" className="settings-action settings-secondary"

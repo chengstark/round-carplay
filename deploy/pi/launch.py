@@ -162,7 +162,10 @@ def main():
             raise SystemExit('Dashboard health check failed')
         # Work around intermittent white clock/menu tiles seen on CM4. Override
         # Debian's forced GPU rasterization while retaining GL/video acceleration.
-        command = ['/usr/bin/cage', '-s', '--', '/usr/bin/chromium', '--ozone-platform=wayland',
+        # Keep Cage in charge of the logind session. Its client monitors only
+        # the browser and exits with it so systemd can restart just the kiosk.
+        command = ['/usr/bin/cage', '-s', '--', sys.executable, str(current / 'deploy/kiosk_watchdog.py'),
+                   '/usr/bin/chromium', '--ozone-platform=wayland',
                    '--disable-gpu-rasterization',
                    '--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream',
                    '--no-first-run', '--no-default-browser-check', '--disable-session-crashed-bubble',

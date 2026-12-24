@@ -14,6 +14,7 @@ import { BrightnessService } from '../main/brightness/BrightnessService'
 import { SpeedOcrService } from './SpeedOcrService'
 import { PiUpdateService } from './PiUpdateService'
 import { RecordingLog } from './RecordingLog'
+import { kioskPage, unavailablePage } from './KioskRecovery'
 
 type RpcRequest = { method?: unknown; args?: unknown; diagnosticId?: unknown }
 type RpcReply = { ok: true; value: unknown } | { ok: false; error: string }
@@ -50,6 +51,7 @@ const speedOcr = new SpeedOcrService()
 const piUpdater = new PiUpdateService()
 const recording = new RecordingLog()
 const isPiDeployment = process.env.ROUND_CARPLAY_DEPLOYMENT === 'playport-pi'
+let lastPageBeat: number | null = null
 let brightnessOwner: string | null = null
 let brightnessTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -179,6 +181,22 @@ function saveSettings(value: unknown) {
 
 function serveHttp(request: IncomingMessage, response: ServerResponse): void {
   const url = new URL(request.url || '/', `http://${HOST}:${PORT}`)
+  if (url.pathname === '/api/kiosk-heartbeat') {
+    if (!isPiDeployment) { response.writeHead(404).end(); return }
+    response.setHeader('Cache-Control', 'no-store')
+    const origin = request.headers.origin
+    if (!isLocalOrigin(origin)) { response.writeHead(403).end(); return }
+    if (request.method === 'GET') {
+      const ageMs = lastPageBeat === null ? null : Math.round(performance.now() - lastPageBeat)
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ ageMs }))
+      return
+    }
+    if (request.method !== 'POST' || origin !== 'http://' + request.headers.host ||
+        request.headers['x-kiosk-control'] !== '1') { response.writeHead(403).end(); return }
+    lastPageBeat = performance.now()
+    response.writeHead(204).end()
+    return
+  }
   // The persistent dashboard socket can go stale across Wi-Fi role changes.
   // Keep recovery controls on independent, same-origin loopback requests.
   if (url.pathname === '/api/kiosk-control') {
@@ -298,6 +316,10 @@ function serveHttp(request: IncomingMessage, response: ServerResponse): void {
     url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1))
   const candidate = resolve(uiDirectory, normalize(requestedPath))
   const allowed = candidate === uiDirectory || candidate.startsWith(`${uiDirectory}${sep}`)
+  if (isPiDeployment && requestedPath.startsWith('assets/') && (!allowed || !existsSync(candidate))) {
+    response.writeHead(404, { 'Cache-Control': 'no-store' }).end()
+    return
+  }
   const file =
     allowed && existsSync(candidate) && statSync(candidate).isFile()
       ? candidate
@@ -308,7 +330,7 @@ function serveHttp(request: IncomingMessage, response: ServerResponse): void {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-store'
     })
-    response.end('<!doctype html><title>Round CarPlay</title><h1>UI bundle is not installed</h1>')
+    response.end(isPiDeployment ? unavailablePage : '<!doctype html><title>Round CarPlay</title><h1>UI bundle is not installed</h1>')
     return
   }
 
@@ -323,9 +345,7 @@ function serveHttp(request: IncomingMessage, response: ServerResponse): void {
     'X-Content-Type-Options': 'nosniff'
   })
   if (isPiDeployment && file.endsWith('index.html')) {
-    // Hide the pointer throughout the Pi touchscreen kiosk, including menus.
-    const style = '<style id="pi-hide-cursor">html,body,body *,body *::before,body *::after{cursor:none!important}</style>'
-    response.end(readFileSync(file, 'utf8').replace('</head>', `${style}</head>`))
+    response.end(kioskPage(readFileSync(file, 'utf8')))
     return
   }
   createReadStream(file).pipe(response)

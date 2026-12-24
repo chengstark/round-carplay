@@ -13,10 +13,10 @@ export default function BrightnessControls(): React.JSX.Element {
   const mounted = useRef(false)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const api = window.carplay.brightness
-  const reportError = useCallback((error: unknown) => {
+  const reportError = useCallback(() => {
     if (mounted.current) setStatus(previous => ({
       ...previous, ok: false, active: null,
-      message: error instanceof Error ? error.message : 'Brightness controller unavailable'
+      message: 'Brightness controller unavailable'
     }))
   }, [])
   const refresh = useCallback(() => {
@@ -67,7 +67,7 @@ export default function BrightnessControls(): React.JSX.Element {
     void api.start(direction).then(value => {
       if (mounted.current && holding.current) setStatus(value)
       if (!value.ok) stop(true)
-    }).catch(error => { stop(true); reportError(error) })
+    }).catch(() => { stop(true); reportError() })
   }
 
   return (

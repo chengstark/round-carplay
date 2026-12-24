@@ -29,6 +29,11 @@ const Root = () => {
   );
 };
 
-ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
+ReactDOM.createRoot(document.getElementById('root') as HTMLElement, {
+  onUncaughtError(error) {
+    window.dispatchEvent(new Event('kiosk-render-failed'))
+    window.reportError(error)
+  }
+}).render(
   <Root />
 );
