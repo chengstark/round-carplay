@@ -11,9 +11,39 @@ use crate::{log, open_adapter, require_powered};
 const IAP2: Uuid = Uuid::from_u128(0x00000000_deca_fade_deca_deafdecacafe);
 const ACCESSORY_IAP2: Uuid = Uuid::from_u128(0x00000000_deca_fade_deca_deafdecacaff);
 const CARPLAY_ACCESSORY: Uuid = Uuid::from_u128(0xec884348_cd41_40a2_9727_575d50bf1fd3);
-// The controller's BR/EDR page timeout is about five seconds. Bound a failed
-// attempt before BlueZ's LE fallback leaves ConnectProfile busy for ~45s.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+const RETRY_POLL: Duration = Duration::from_millis(250);
+
+// Most attempts cover one ~5s BR/EDR page. Give every third attempt a
+// longer window and vary the quiet intervals for phone-initiated connections.
+fn retry_timing(completed: u32) -> (Duration, Duration) {
+    let (timeout, pause) = match completed % 3 {
+        0 => (8, 2),
+        1 => (8, 3),
+        _ => (15, 5),
+    };
+    (Duration::from_secs(timeout), Duration::from_secs(pause))
+}
+
+fn take_retry_request() -> bool {
+    std::env::var_os("PLAYPORT_RETRY_FILE")
+        .is_some_and(|path| std::fs::remove_file(path).is_ok())
+}
+
+// Check before sleeping too: a request queued during ConnectProfile must
+// skip the next pause without cancelling the outstanding Bluetooth call.
+async fn retry_requested_during(pause: Duration, requested: impl Fn() -> bool) -> bool {
+    let deadline = tokio::time::Instant::now() + pause;
+    loop {
+        if requested() {
+            return true;
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        tokio::time::sleep(remaining.min(RETRY_POLL)).await;
+    }
+}
 
 fn accessory_record(service: Uuid, channel: u16, name: &str) -> String {
     format!(r#"<?xml version="1.0" encoding="UTF-8" ?>
@@ -186,34 +216,42 @@ async fn connect(
 
     // Keep all three listeners alive independently of outbound retries.
     let outbound = async {
-            loop {
-                if outbound_held() || !device.is_paired().await.unwrap_or(false) {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    continue;
-                }
-                let attempt = tokio::time::timeout(CONNECT_TIMEOUT, device.connect_profile(&IAP2)).await;
-                match attempt {
-                    Ok(Ok(())) => log("outbound iAP2 request completed; awaiting accepted transport"),
-                    Ok(Err(error)) => log(&format!("outbound iAP2 unavailable: {error}; listeners remain available")),
-                    Err(_) => {
-                        log("outbound iAP2 timed out; listeners remain available");
-                        if should_cancel_pending(device.is_connected().await.ok(), outbound_held()) {
-                            // Dropping a D-Bus future does not cancel BlueZ's
-                            // pending connection. Disconnect cancels that call;
-                            // never use it when a live link or enrollment exists.
-                            match tokio::time::timeout(Duration::from_secs(3), device.disconnect()).await {
-                                Ok(Ok(())) => log("cancelled stalled unconnected Bluetooth attempt; retrying"),
-                                Ok(Err(error)) => log(&format!("pending Bluetooth cancellation unavailable: {error}")),
-                                Err(_) => log("pending Bluetooth cancellation timed out"),
-                            }
+        let mut completed: u32 = 0;
+        let mut pause = Duration::ZERO;
+        loop {
+            if retry_requested_during(pause, || !outbound_held() && take_retry_request()).await {
+                log("saved-phone retry requested; resuming outbound iAP2 now");
+                completed = 0;
+            }
+            if !device.is_paired().await.unwrap_or(false) || outbound_held() {
+                pause = Duration::from_secs(1);
+                continue;
+            }
+            let (timeout, next_pause) = retry_timing(completed);
+            completed = completed.wrapping_add(1);
+            log(&format!("outbound iAP2 attempt {completed}, timeout {}s", timeout.as_secs()));
+            let attempt = tokio::time::timeout(timeout, device.connect_profile(&IAP2)).await;
+            match attempt {
+                Ok(Ok(())) => log("outbound iAP2 request completed; awaiting accepted transport"),
+                Ok(Err(error)) => log(&format!("outbound iAP2 unavailable: {error}; listeners remain available")),
+                Err(_) => {
+                    let connected = device.is_connected().await.ok();
+                    let held = outbound_held();
+                    log(&format!("outbound iAP2 timed out; connected={connected:?} enrollment_held={held}"));
+                    if should_cancel_pending(connected, held) {
+                        // The D-Bus timeout alone leaves BlueZ's pending attempt
+                        // alive. Never disconnect a live, unknown or enrolling link.
+                        match tokio::time::timeout(Duration::from_secs(3), device.disconnect()).await {
+                            Ok(Ok(())) => log("cancelled stalled unconnected Bluetooth attempt; retrying"),
+                            Ok(Err(error)) => log(&format!("pending Bluetooth cancellation unavailable: {error}")),
+                            Err(_) => log("pending Bluetooth cancellation timed out"),
                         }
-                    },
-                }
-                for _ in 0..2 {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    if outbound_held() { break; }
+                    }
                 }
             }
+            pause = next_pause;
+            log(&format!("listening for inbound iAP2 for {}s before retry", pause.as_secs()));
+        }
     };
     let incoming_stream = async {
         tokio::select! {
@@ -257,6 +295,9 @@ pub async fn run(address: Address) -> Result<(), String> {
         DrainEnd::Opened(opened) => opened?,
     };
     log("RFCOMM channel open");
+    if take_retry_request() {
+        log("saved-phone retry satisfied by the open RFCOMM transport");
+    }
     if let Some(path) = std::env::var_os("PLAYPORT_OUTBOUND_HOLD_FILE") {
         let _ = std::fs::remove_file(path);
     }
@@ -277,6 +318,42 @@ mod tests {
 
     const MARKER: [u8; 6] = [0xff, 0x55, 0x02, 0x00, 0xee, 0x10];
     const LIMIT: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn retries_vary_the_window_and_leave_time_for_inbound_links() {
+        let seconds = |n| {
+            let (timeout, pause) = retry_timing(n);
+            (timeout.as_secs(), pause.as_secs())
+        };
+        for n in (0..18).step_by(3) {
+            assert_eq!(seconds(n), (8, 2));
+            assert_eq!(seconds(n + 1), (8, 3));
+            assert_eq!(seconds(n + 2), (15, 5));
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_request_skips_the_pause_and_a_later_request_wakes_it() {
+        use std::cell::Cell;
+        let pause = Duration::from_secs(5);
+        assert!(timeout(LIMIT, retry_requested_during(pause, || true)).await.unwrap());
+        let checks = Cell::new(0);
+        let wake = retry_requested_during(pause, || {
+            checks.set(checks.get() + 1);
+            checks.get() == 2
+        });
+        assert!(timeout(LIMIT, wake).await.unwrap());
+        assert!(!retry_requested_during(Duration::ZERO, || false).await);
+    }
+
+    #[tokio::test]
+    async fn inbound_transport_wins_during_the_retry_pause() {
+        let driver = async {
+            retry_requested_during(Duration::from_secs(5), || false).await;
+        };
+        let incoming = async { sleep(Duration::from_millis(20)).await; Ok(11) };
+        assert_eq!(timeout(LIMIT, accept_with_driver(driver, incoming)).await.unwrap(), Ok(11));
+    }
 
     #[test]
     fn cancellation_never_tears_down_live_unknown_or_enrolling_links() {

@@ -112,6 +112,10 @@ def main():
         os.chdir(current / 'playport')
         env['PLAYPORT_WIFI_PASSPHRASE'] = data['password']
         env['PLAYPORT_OUTBOUND_HOLD_FILE'] = str(ROOT / 'state/phone-connect-hold')
+        # A button request belongs only to this host lifetime, never the next boot.
+        retry = ROOT / 'state/phone-retry-request'
+        retry.unlink(missing_ok=True)
+        env['PLAYPORT_RETRY_FILE'] = str(retry)
         # Expose the local opt-in control only. A new host always starts with GPS off.
         env['PLAYPORT_ENABLE_PARKED_DEMO'] = '1'
         # Limit heap on the 1GB Pi; these are initial budgets, not Pi benchmarks.

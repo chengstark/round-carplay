@@ -48,6 +48,7 @@ class LaunchTests(unittest.TestCase):
         self.assertIn('--no-audio', argv)
         self.assertEqual(env['PLAYPORT_WIFI_PASSPHRASE'], 'private-test-secret')
         self.assertEqual(env['PLAYPORT_OUTBOUND_HOLD_FILE'], str(self.root / 'state/phone-connect-hold'))
+        self.assertEqual(env['PLAYPORT_RETRY_FILE'], str(self.root / 'state/phone-retry-request'))
         self.assertNotIn('private-test-secret', argv)
         self.assertIn('-Xmx256m', env['JAVA_OPTS'])
         state = self.root / 'state/playport/config.json'

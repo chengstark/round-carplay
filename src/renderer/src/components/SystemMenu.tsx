@@ -7,6 +7,7 @@ import { readDeveloperControls, saveDeveloperControls } from '../developerContro
 import { switchWifiModeConfirmed } from '../wifiModeSwitch'
 
 type Page = 'home' | 'wifi' | 'system' | 'developer' | 'location'
+type PhoneStatus = { state: string; message: string; code?: string; connected?: boolean }
 type Props = {
   bigmapDefaultMode: boolean
   onBigmapDefaultModeChange(value: boolean): void
@@ -56,7 +57,10 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
     }, 60_000)
     return () => window.clearTimeout(timer)
   }, [rebooting])
-  const [phone, setPhone] = useState<{ state: string; message: string; code?: string } | null>(null)
+  const [phone, setPhone] = useState<PhoneStatus | null>(null)
+  const phoneRequest = useRef<{ posting: boolean } | null>(null)
+  const phoneConnected = (phone?.state === 'paired' && phone.connected === true) ||
+    (carplayLive && (phone?.state === 'paired' || phone?.state === 'connecting'))
   const [wifiMode, setWifiMode] = useState<WifiModeStatus | null>(null)
   const [modeChanging, setModeChanging] = useState(false)
   const [pendingMode, setPendingMode] = useState<WifiMode | null>(null)
@@ -102,15 +106,33 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
     } catch { setModeMessage('Wi-Fi mode not confirmed. Check the active mode before trying again.') }
     finally { setModeChanging(false); setPendingMode(null) }
   }
+  const refreshPhone = useCallback(async (action?: PhoneStatus) => {
+    // A tap supersedes an older poll. Only the latest request may update
+    // the button, and neither another tap nor a poll can overtake a POST.
+    if (phoneRequest.current && (!action || phoneRequest.current.posting)) return
+    const request = { posting: !!action }
+    phoneRequest.current = request
+    if (action) setPhone(action.state === 'paired'
+      ? { state: 'connecting', message: 'Connecting with your saved Bluetooth pairing…' }
+      : { state: 'pairing', message: 'Opening pairing. Follow the instructions shown here.' })
+    try {
+      const response = await fetch('/api/phone', { method: action ? 'POST' : 'GET', signal: AbortSignal.timeout(5000) })
+      const status = await response.json()
+      if (phoneRequest.current === request && typeof status.state === 'string') setPhone(status)
+    } catch {
+      if (action && phoneRequest.current === request) {
+        setPhone({ state: 'waiting', message: 'Checking whether the Pi received your request…' })
+      }
+    } finally {
+      if (phoneRequest.current === request) phoneRequest.current = null
+    }
+  }, [])
   useEffect(() => {
-    let active = true
-    const poll = () => { void fetch('/api/phone').then(r => r.json()).then(value => {
-      if (active && typeof value.state === 'string') setPhone(value)
-    }).catch(() => undefined) }
+    const poll = () => { void refreshPhone() }
     poll()
     const timer = window.setInterval(poll, 2000)
-    return () => { active = false; window.clearInterval(timer) }
-  }, [])
+    return () => { phoneRequest.current = null; window.clearInterval(timer) }
+  }, [refreshPhone])
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null
@@ -215,19 +237,15 @@ export default function SystemMenu({ bigmapDefaultMode, onBigmapDefaultModeChang
           </div>
           <BrightnessControls />
           {phone && <div className="settings-note" role="status">
-            <strong>CarPlay phone</strong><p>{phone.message}</p>
+            <strong>CarPlay phone</strong><p>{phoneConnected ? 'CarPlay is connected.' : phone.message}</p>
             {phone.code && <p style={{ fontSize: 28, letterSpacing: 4 }}>{phone.code}</p>}
-            {phone.state === 'paired' && <p>Your saved Bluetooth pairing will be reused.</p>}
-            <button className="settings-action settings-primary" type="button" disabled={phone.state === 'pairing' || phone.state === 'connecting' || phone.state === 'paused'}
-              onClick={() => {
-                setPhone(phone.state === 'paired'
-                  ? { state: 'connecting', message: 'Connecting using your saved Bluetooth pairing…' }
-                  : { state: 'pairing', message: 'Opening pairing. Follow the device name and code shown here.' })
-                void fetch('/api/phone', { method: 'POST' }).then(response => {
-                  if (!response.ok) throw new Error('Phone connection service is unavailable')
-                }).catch(() => setPhone({ state: 'error', message: 'Phone connection service unavailable.' }))
-              }}>
-              {phone.state === 'paused' ? 'CarPlay paused' : phone.state === 'connecting' ? 'Connecting…' : phone.state === 'pairing' ? 'Pairing…' : phone.state === 'paired' ? 'Connect iPhone' : phone.state === 'enrolling' ? 'Finish pairing' : 'Pair iPhone'}
+            <button className="settings-action settings-primary" type="button"
+              disabled={phoneConnected || ['pairing', 'connecting', 'paused', 'waiting'].includes(phone.state)}
+              onClick={() => void refreshPhone(phone)}>
+              {phoneConnected ? 'Connected' : phone.state === 'paused' ? 'CarPlay paused'
+                : phone.state === 'waiting' ? 'Checking…' : phone.state === 'connecting' ? 'Connecting…'
+                : phone.state === 'pairing' ? 'Pairing…' : phone.state === 'paired' ? 'Connect iPhone'
+                : phone.state === 'enrolling' ? 'Finish pairing' : 'Pair iPhone'}
             </button>
           </div>}
           <nav className="settings-categories" aria-label="Settings sections">

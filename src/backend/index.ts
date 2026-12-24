@@ -254,13 +254,28 @@ function serveHttp(request: IncomingMessage, response: ServerResponse): void {
     }
     const state = join(homedir(), '.local/share/round-carplay-pi/state')
     try {
-      const value = readFileSync(join(state, 'phone.json'), 'utf8')
-      if (request.method === 'POST' && !['pairing', 'connecting'].includes(JSON.parse(value).state)) {
-        writeFileSync(join(state, 'phone-pair-request'), '', { mode: 0o600 })
+      // The worker publishes its active state before consuming the marker.
+      // Read in this order so a poll cannot miss both sides of the handoff.
+      const marker = join(state, 'phone-pair-request')
+      let pending = existsSync(marker)
+      let phone = JSON.parse(readFileSync(join(state, 'phone.json'), 'utf8'))
+      const saved = phone.state === 'paired'
+      if ((saved && phone.connected !== true) || ['idle', 'enrolling', 'error'].includes(phone.state)) {
+        if (request.method === 'POST' && !pending) {
+          try {
+            writeFileSync(marker, '', { flag: 'wx', mode: 0o600 })
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+          }
+          pending = true
+        }
+        if (pending) phone = saved
+          ? { state: 'connecting', message: 'Connecting with your saved Bluetooth pairing…' }
+          : { state: 'pairing', message: 'Opening pairing. Follow the instructions shown here.' }
       }
-      response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(value)
+      response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(phone))
     } catch {
-      response.writeHead(503, { 'Content-Type': 'application/json' }).end(JSON.stringify({ state: 'waiting', message: 'Phone pairing service is starting.' }))
+      response.writeHead(503, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify({ state: 'waiting', message: 'Phone pairing service is starting.' }))
     }
     return
   }

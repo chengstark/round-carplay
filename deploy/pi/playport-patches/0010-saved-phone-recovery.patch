@@ -1,0 +1,71 @@
+--- a/server/src/main/kotlin/com/playport/server/WebHub.kt
++++ b/server/src/main/kotlin/com/playport/server/WebHub.kt
+@@ -111,0 +112 @@
++    @Volatile var wirelessStage: () -> String = { "starting" }
+@@ -430,0 +432 @@
++        put("wirelessStage", kotlinx.serialization.json.JsonPrimitive(wirelessStage()))
+--- a/server/src/main/kotlin/com/playport/server/CarPlayServer.kt
++++ b/server/src/main/kotlin/com/playport/server/CarPlayServer.kt
+@@ -69,0 +70,2 @@
++    private val retryFile = System.getenv("PLAYPORT_RETRY_FILE")?.let { Path.of(it) }
++    private val holdFile = System.getenv("PLAYPORT_OUTBOUND_HOLD_FILE")?.let { Path.of(it) }
+@@ -183,0 +186 @@
++        hub.wirelessStage = { wireless?.takeIf { it.running }?.progress?.stage ?: "starting" }
+@@ -371,0 +375 @@
++                            retryFile?.let { Files.deleteIfExists(it) }
+@@ -376,2 +380,13 @@
+-                        if (!shouldRetryWireless(
+-                                bootstrapRunning = wireless?.running == true,
++                        val current = wireless
++                        val progress = current?.progress
++                        if (holdFile != null && Files.exists(holdFile) && current?.running == true) continue
++                        // The native driver owns requests before RFCOMM opens. Don't tear
++                        // down the incoming profiles while it's paging a saved phone.
++                        if (current?.running == true && progress?.stage == "bluetooth") continue
++                        // Give each newly progressing handoff its own window, even if the
++                        // previous Bluetooth search lasted several minutes.
++                        if (current?.running == true && progress?.stale() != true &&
++                            lastSessionEndedAt < lastBootstrapAt) continue
++                        val manual = progress?.stale() == true && retryFile != null && Files.deleteIfExists(retryFile)
++                        if (!manual && !shouldRetryWireless(
++                                bootstrapRunning = current?.running == true,
+@@ -382 +397,2 @@
+-                        log.info("no CarPlay session; re-inviting the iPhone over Bluetooth/Wi-Fi")
++                        if (activeSession != null || current !== wireless || current?.progress !== progress) continue
++                        log.info("re-inviting the saved iPhone stage={} manual={}", progress?.stage, manual)
+--- a/server/src/main/kotlin/com/playport/server/WirelessBootstrap.kt
++++ b/server/src/main/kotlin/com/playport/server/WirelessBootstrap.kt
+@@ -26,0 +27,2 @@
++        private set
++    @Volatile internal var progress = WirelessProgress("starting")
+@@ -71,0 +74 @@
++            progress = WirelessProgress("bluetooth")
+@@ -72,0 +76 @@
++            progress = WirelessProgress("handshake")
+@@ -108 +112,4 @@
+-                onReady = { log.info("wireless bootstrap accepted by the iPhone; waiting for the Wi-Fi handoff") },
++                onReady = {
++                    progress = WirelessProgress("wifi")
++                    log.info("wireless bootstrap accepted by the iPhone; waiting for the Wi-Fi handoff")
++                },
+--- a/server/src/main/kotlin/com/playport/server/WirelessRecovery.kt
++++ b/server/src/main/kotlin/com/playport/server/WirelessRecovery.kt
+@@ -1,0 +2,5 @@
++
++internal data class WirelessProgress(val stage: String, val since: Long = System.nanoTime()) {
++    fun stale(now: Long = System.nanoTime()): Boolean =
++        (stage == "handshake" || stage == "wifi") && now - since >= 20_000_000_000L
++}
+--- a/server/src/test/kotlin/com/playport/server/WirelessRecoveryTest.kt
++++ b/server/src/test/kotlin/com/playport/server/WirelessRecoveryTest.kt
+@@ -7,0 +8,10 @@
++    @Test fun neverInterruptTheNativeListenerOrAFreshHandoff() {
++        assertFalse(WirelessProgress("bluetooth", 0).stale(300_000_000_000L))
++        assertFalse(WirelessProgress("starting", 0).stale(300_000_000_000L))
++        for (stage in listOf("handshake", "wifi")) {
++            val progress = WirelessProgress(stage, 123L)
++            assertFalse(progress.stale(20_000_000_122L))
++            assertTrue(progress.stale(20_000_000_123L))
++        }
++    }
++

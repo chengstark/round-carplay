@@ -65,13 +65,31 @@ def status(state, message, **extra):
     temporary.replace(STATE)
 
 
-def carplay_connected():
+def connection_stage():
     try:
         with urllib.request.urlopen('https://127.0.0.1:8080/api/status', timeout=1,
                                     context=ssl._create_unverified_context()) as response:
-            return json.load(response).get('sessionActive') is True
+            report = json.load(response)
+            if report.get('sessionActive') is True:
+                return 'active'
+            if report.get('sessionActive') is False:
+                stage = report.get('wirelessStage')
+                return stage if stage in ('handshake', 'wifi', 'bluetooth') else 'starting'
     except (OSError, ValueError, AttributeError):
-        return False
+        pass
+    return 'starting'
+
+
+def progress_message(stage, waiting=False):
+    if stage == 'handshake':
+        return 'Bluetooth connected. Starting CarPlay…'
+    if stage == 'wifi':
+        return 'Bluetooth connected. Waiting for the iPhone to join CarPlay Wi-Fi…'
+    if stage == 'starting':
+        return 'Checking the CarPlay receiver…'
+    if waiting:
+        return 'Still waiting for Bluetooth. Retrying automatically. Check that your iPhone is nearby with Bluetooth and Wi-Fi on.'
+    return 'Connecting to your saved iPhone over Bluetooth…'
 
 
 def clear_stale_code(code):
@@ -84,13 +102,31 @@ def clear_stale_code(code):
 
 
 def connect_saved():
-    HOLD.unlink(missing_ok=True)
     status('connecting', 'Connecting to CarPlay using the saved Bluetooth pairing…')
+    REQUEST.unlink(missing_ok=True)
+    retry = HOLD.with_name('phone-retry-request')
+    requested = False
+    last = None
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
-        if carplay_connected():
+        stage = connection_stage()
+        if stage == 'active':
+            retry.unlink(missing_ok=True)
+            status('paired', 'CarPlay connected.', connected=True)
             return True
+        if HOLD.exists():
+            return False
+        # Only the existing native connection loop or the wireless supervisor
+        # may act on this. Never launch a competing pairing agent here.
+        if not requested and stage != 'starting':
+            retry.touch(mode=0o600)
+            requested = True
+            print('Saved phone retry requested at stage=' + stage, flush=True)
+        if stage != last:
+            status('connecting', progress_message(stage))
+            last = stage
         time.sleep(1)
+    retry.unlink(missing_ok=True)
     return False
 
 
@@ -103,7 +139,7 @@ def main():
 
 def run():
     last_failure = False
-    last_connection_failed = False
+    still_waiting = False
     while True:
         try:
             settings = json.loads(CONFIG.read_text())
@@ -118,35 +154,33 @@ def run():
             bonded = address in paired.stdout
             if not REQUEST.exists():
                 if bonded:
-                    active = carplay_connected()
+                    stage = connection_stage()
+                    active = stage == 'active'
                     if active:
-                        last_connection_failed = False
+                        still_waiting = False
                         message = 'CarPlay connected.'
                     elif HOLD.exists():
                         message = ('Pairing window ended before CarPlay connected. Tap Finish pairing to retry.'
                                    if last_failure else
                                    f'Bluetooth saved on the Pi. Tap Finish pairing, then select {name} on your iPhone.')
-                    elif last_connection_failed:
-                        message = 'CarPlay did not respond. Your saved Bluetooth pairing has been kept.'
                     else:
-                        message = 'Bluetooth pairing saved. Waiting for CarPlay connection.'
-                    status('enrolling' if HOLD.exists() and not active else 'paired', message)
+                        message = progress_message(stage, still_waiting)
+                    status('enrolling' if HOLD.exists() and not active else 'paired', message, connected=active)
                 elif last_failure:
                     status('error', 'Pairing did not complete. Open iPhone Bluetooth settings and tap Pair iPhone to try again.')
                 else:
                     status('idle', 'Open iPhone Settings → Bluetooth, then tap Pair iPhone.')
                 time.sleep(2)
                 continue
-            REQUEST.unlink()
             if bonded and not HOLD.exists():
-                last_connection_failed = not connect_saved()
-                time.sleep(2)
+                still_waiting = not connect_saved()
                 continue
             # Initial enrollment must be initiated by the iPhone. The Pi opens
             # a target-only pairing window while its accessory listener waits.
             HOLD.touch(mode=0o600, exist_ok=True)
             last_failure = False
             status('pairing', f'On your iPhone, select {name} in Bluetooth settings and approve the code.')
+            REQUEST.unlink(missing_ok=True)
             with pairing_visibility(), subprocess.Popen([str(bridge), '--pair-window', address], stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, text=True, bufsize=1,
                                   env={**os.environ, 'PLAYPORT_OUTBOUND_HOLD_FILE': str(HOLD)}) as process:

@@ -89,7 +89,7 @@ class PhoneTests(unittest.TestCase):
                  patch.object(phone.subprocess, 'run', return_value=paired), \
                  patch.object(phone.subprocess, 'Popen', return_value=process) as start, \
                  patch.object(phone, 'pairing_visibility', return_value=contextlib.nullcontext()) as visible, \
-                 patch.object(phone, 'carplay_connected', return_value=connected), \
+                 patch.object(phone, 'connection_stage', return_value='active' if connected else 'bluetooth'), \
                  patch.object(phone.time, 'sleep', side_effect=EndLoop), \
                  patch.object(phone, 'status') as status:
                 with self.assertRaises(EndLoop):
@@ -102,12 +102,14 @@ class PhoneTests(unittest.TestCase):
                     if bonded:
                         self.assertEqual(status.call_args.args[1], 'CarPlay connected.' if connected else
                                          'Bluetooth saved on the Pi. Tap Finish pairing, then select clock-123456 on your iPhone.' if held else
-                                         'Bluetooth pairing saved. Waiting for CarPlay connection.')
+                                         'Connecting to your saved iPhone over Bluetooth…')
+                        self.assertEqual(status.call_args.kwargs['connected'], connected)
                 elif bonded and not held:
                     visible.assert_not_called()
                     start.assert_not_called()
                     self.assertFalse(request.exists())
                     self.assertFalse(hold.exists())
+                    self.assertTrue((root / 'phone-retry-request').exists())
                     self.assertTrue(any(call.args[0] == 'connecting' for call in status.call_args_list))
                 else:
                     visible.assert_called_once()
@@ -153,22 +155,49 @@ class PhoneTests(unittest.TestCase):
     def test_saved_connect_stops_waiting_on_live_carplay(self):
         with tempfile.TemporaryDirectory() as directory:
             hold = Path(directory) / 'hold'
-            hold.touch()
-            with patch.object(phone, 'HOLD', hold), patch.object(phone, 'status') as status, \
-                 patch.object(phone, 'carplay_connected', side_effect=[False, True]), \
+            with patch.multiple(phone, HOLD=hold, REQUEST=hold.with_name('request')), patch.object(phone, 'status') as status, \
+                 patch.object(phone, 'connection_stage', side_effect=['bluetooth', 'active']), \
                  patch.object(phone.time, 'sleep') as sleep:
                 self.assertTrue(phone.connect_saved())
-                self.assertFalse(hold.exists())
-                self.assertEqual(status.call_args.args[0], 'connecting')
+                self.assertFalse(hold.with_name('phone-retry-request').exists())
+                self.assertEqual(status.call_args, call('paired', 'CarPlay connected.', connected=True))
                 sleep.assert_called_once_with(1)
 
     def test_saved_connect_has_a_bounded_wait(self):
         with tempfile.TemporaryDirectory() as directory:
-            with patch.object(phone, 'HOLD', Path(directory) / 'hold'), patch.object(phone, 'status'), \
+            with patch.multiple(phone, HOLD=Path(directory)/'hold', REQUEST=Path(directory)/'request'), patch.object(phone, 'status'), \
                  patch.object(phone.time, 'monotonic', side_effect=[0, 31]), \
                  patch.object(phone.time, 'sleep') as sleep:
                 self.assertFalse(phone.connect_saved())
                 sleep.assert_not_called()
+
+    def test_one_tap_wakes_the_bridge_once_and_reports_handoff(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            marker = path / 'phone-retry-request'
+            request = path / 'request'
+            request.touch()
+            consumed = []
+            def consume(_):
+                self.assertFalse(request.exists())
+                consumed.append(marker.exists())
+                marker.unlink(missing_ok=True)
+            with patch.multiple(phone, HOLD=path/'hold', REQUEST=request), \
+                 patch.object(phone, 'connection_stage', side_effect=['bluetooth','bluetooth','handshake','wifi','active']), \
+                 patch.object(phone.time, 'sleep', side_effect=consume), patch.object(phone, 'status') as status:
+                self.assertTrue(phone.connect_saved())
+                self.assertEqual(consumed, [True, False, False, False])
+                self.assertIn('Wi-Fi', status.call_args_list[-2].args[1])
+                self.assertTrue(status.call_args.kwargs['connected'])
+
+    def test_no_retry_while_host_status_unknown_or_already_active(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            with patch.multiple(phone, HOLD=path/'hold', REQUEST=path/'request'), \
+                 patch.object(phone, 'connection_stage', side_effect=['starting', 'active']), \
+                 patch.object(phone.time, 'sleep', side_effect=lambda _: self.assertFalse((path/'phone-retry-request').exists())), \
+                 patch.object(phone, 'status'):
+                self.assertTrue(phone.connect_saved())
 
     def test_old_numeric_code_clears_without_claiming_carplay(self):
         with tempfile.TemporaryDirectory() as directory:
