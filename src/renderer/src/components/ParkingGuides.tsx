@@ -1,14 +1,17 @@
+// Every color follows the same two straight rails. Derive the intersections
+// from the endpoints so the angle cannot change at a crossbar.
+function section(top: number, bottom: number): string {
+  const left = (y: number) => 425 - (y - 390) / 2
+  const a = left(top)
+  const b = left(bottom)
+  return `M ${a} ${top} L ${b} ${bottom} H ${1000 - b} L ${1000 - a} ${top}`
+}
+
 const GUIDE_SEGMENTS = [
-  { color: '#38d05b', path: 'M 425 390 L 365 555' },
-  { color: '#38d05b', path: 'M 575 390 L 635 555' },
-  { color: '#38d05b', path: 'M 365 555 L 635 555' },
-  { color: '#ffd43b', path: 'M 365 555 L 285 720' },
-  { color: '#ffd43b', path: 'M 635 555 L 715 720' },
-  { color: '#ffd43b', path: 'M 285 720 L 715 720' },
-  { color: '#ef3f3f', path: 'M 285 720 L 180 880' },
-  { color: '#ef3f3f', path: 'M 715 720 L 820 880' },
-  { color: '#ef3f3f', path: 'M 180 880 L 820 880' }
-] as const
+  { color: '#38d05b', path: section(390, 555) },
+  { color: '#ffd43b', path: section(555, 720) },
+  { color: '#ef3f3f', path: section(720, 880) }
+]
 
 /**
  * Fixed parking guides shared by the USB backup-camera views.
@@ -33,14 +36,8 @@ export default function ParkingGuides(): React.JSX.Element {
       }}
     >
       <g fill="none" strokeLinecap="round" strokeLinejoin="round">
-        {GUIDE_SEGMENTS.map(({ path }, index) => (
-          <path
-            key={`outline-${index}`}
-            d={path}
-            stroke="rgba(0,0,0,0.42)"
-            strokeWidth="14"
-          />
-        ))}
+        <path d={GUIDE_SEGMENTS.map(segment => segment.path).join(' ')}
+          stroke="rgba(0,0,0,0.42)" strokeWidth="14" />
         {GUIDE_SEGMENTS.map(({ color, path }, index) => (
           <path
             key={`guide-${index}`}
