@@ -2,8 +2,8 @@ export type PixelImage = { width: number; height: number; data: Uint8ClampedArra
 export type PixelRect = { x: number; y: number; width: number; height: number }
 export type SpeedBox = { limit: PixelRect | null; current: PixelRect; unit: PixelRect }
 
-/** Locate a neutral white sign or a tall black speed readout, excluding colored map labels. */
-export function findSpeedBox(image: PixelImage): SpeedBox | null {
+/** Geometry only. A large white map label can outrank the actual speed sign. */
+export function findSpeedBoxes(image: PixelImage): SpeedBox[] {
   const { width, height, data } = image
   function components(light: boolean): Array<PixelRect & { area: number }> {
     const mask = new Uint8Array(width * height)
@@ -37,14 +37,21 @@ export function findSpeedBox(image: PixelImage): SpeedBox | null {
   const patch = (r: PixelRect, x: number, y: number, w: number, h: number): PixelRect => ({
     x: r.x + x * r.width, y: r.y + y * r.height, width: w * r.width, height: h * r.height,
   })
-  const sign = components(true).find(r => r.width / r.height > .5 && r.width / r.height < 1.4 &&
-    r.x + r.width < width * .8 && r.x + r.width * 2.05 < width)
-  if (sign) return {
-    limit: patch(sign, .1, .12, .8, .76),
-    current: patch(sign, 1.1, .05, .92, .52),
-    unit: patch(sign, 1.1, .62, .92, .36),
+  const boxes: SpeedBox[] = []
+  for (const sign of components(true)) {
+    const aspect = sign.width / sign.height
+    if (aspect <= .5 || aspect >= 1.4 || sign.x + sign.width >= width * .8 ||
+        sign.x + sign.width * 2.05 >= width) continue
+    boxes.push({
+      limit: patch(sign, .1, .12, .8, .76),
+      current: patch(sign, 1.1, .05, .92, .52),
+      unit: patch(sign, 1.1, .62, .92, .36),
+    })
   }
-  const readout = components(false).find(r => r.x + r.width / 2 > width * .65 &&
-    r.height / r.width > 1.12 && r.height / r.width < 2.4)
-  return readout ? { limit: null, current: patch(readout, .1, .08, .8, .48), unit: patch(readout, .1, .62, .8, .3) } : null
+  for (const readout of components(false)) {
+    const aspect = readout.height / readout.width
+    if (readout.x + readout.width / 2 <= width * .65 || aspect <= 1.12 || aspect >= 2.4) continue
+    boxes.push({ limit: null, current: patch(readout, .1, .08, .8, .48), unit: patch(readout, .1, .62, .8, .3) })
+  }
+  return boxes
 }

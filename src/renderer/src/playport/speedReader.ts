@@ -1,7 +1,7 @@
 import { EMPTY_SPEED, MAX_SAMPLE_AGE_MS, SPEED_CROP, StableSpeedReading, parseSpeedTiles, type SpeedOcrWord, type SpeedReading } from '../../../shared/speedOcr'
 import { trace } from '../diagnostics'
-import { findSpeedBox, type SpeedBox } from '../../../shared/speedBox'
-import { readSpeedDigits } from '../../../shared/speedDigits'
+import { findSpeedBoxes, type SpeedBox } from '../../../shared/speedBox'
+import { readSpeedPanel } from '../../../shared/speedDigits'
 
 /** Sample the decoded main stream before scaling or overlay composition. */
 export class SpeedReader {
@@ -11,6 +11,8 @@ export class SpeedReader {
   private readonly stable = new StableSpeedReading()
   private pending: AbortController | null = null
   private nextRead = 0
+  private queued?: { frame: VideoFrame; sampledAt: number }
+  private trailingTimer?: number
   private expires?: number
   private timeout?: number
   private last: SpeedReading = EMPTY_SPEED
@@ -20,11 +22,47 @@ export class SpeedReader {
   constructor(private readonly publish: (reading: SpeedReading) => void,
     private readonly tesseract = new URLSearchParams(location.search).get('speedReader') === 'tesseract') {}
 
-  // Copy the crop synchronously. The decoder closes the frame as soon as this returns.
+  // The decoder closes the source on return. Keep just the newest skipped
+  // frame so a short burst can finish painting the panel before going idle.
   frame(frame: VideoFrame): void {
     const sampledAt = performance.now()
-    if (this.pending || sampledAt < this.nextRead) return
-    this.nextRead = sampledAt + (this.tesseract ? 1000 : 250)
+    if (this.pending) return
+    if (sampledAt >= this.nextRead) {
+      this.cancelTrailing()
+      this.sample(frame, sampledAt)
+      return
+    }
+    if (this.tesseract) return
+    this.queued?.frame.close()
+    this.queued = undefined
+    try {
+      this.queued = { frame: frame.clone(), sampledAt }
+      this.trailingTimer ??= window.setTimeout(() => {
+        const queued = this.queued
+        this.queued = undefined
+        this.trailingTimer = undefined
+        if (!queued) return
+        try { this.sample(queued.frame, queued.sampledAt) }
+        finally { queued.frame.close() }
+      }, Math.ceil(this.nextRead - sampledAt))
+    } catch {
+      trace('speed.ocr.error', { engine: 'digits', stage: 'clone' })
+      this.cancelTrailing()
+      this.clearReading()
+    }
+  }
+
+  private cancelTrailing(): void {
+    window.clearTimeout(this.trailingTimer)
+    this.trailingTimer = undefined
+    this.queued?.frame.close()
+    this.queued = undefined
+  }
+
+  private sample(frame: VideoFrame, sampledAt: number): void {
+    const now = performance.now()
+    if (now - sampledAt >= MAX_SAMPLE_AGE_MS) { this.clearReading(); return }
+    this.nextRead = now + (this.tesseract ? 1000 : 250)
     try {
       const width = Math.round(frame.displayWidth * SPEED_CROP.width)
       const height = Math.round(frame.displayHeight * SPEED_CROP.height)
@@ -35,28 +73,34 @@ export class SpeedReader {
       context.drawImage(frame, Math.round(frame.displayWidth * SPEED_CROP.x), Math.round(frame.displayHeight * SPEED_CROP.y),
         width, height, 0, 0, width, height)
       const pixels = context.getImageData(0, 0, width, height)
-      const box = findSpeedBox(pixels)
-      if (!box) {
+      const boxes = findSpeedBoxes(pixels)
+      if (!boxes.length) {
         trace('speed.ocr.noBox', {})
-        this.reset()
+        this.clearReading()
         return
       }
-      if (this.tesseract) this.compare(box, sampledAt)
-      else this.accept(readSpeedDigits(pixels, box), sampledAt, !!box.limit)
+      if (this.tesseract) return this.compare(boxes[0], sampledAt)
+      const match = readSpeedPanel(pixels, boxes)
+      if (typeof match === 'string') {
+        trace('speed.ocr.rejected', { reason: match, candidates: boxes.length })
+        this.clearReading()
+        return
+      }
+      this.accept(match.reading, sampledAt, !!boxes[match.index].limit, match.index)
     } catch {
       trace('speed.ocr.error', { engine: this.tesseract ? 'tesseract' : 'digits' })
-      this.reset()
+      this.clearReading()
     }
   }
 
   private compare(box: SpeedBox, sampledAt: number): void {
     const request = new AbortController()
     this.pending = request
-    this.timeout = window.setTimeout(() => this.reset(), MAX_SAMPLE_AGE_MS)
+    this.timeout = window.setTimeout(() => this.clearReading(), MAX_SAMPLE_AGE_MS)
     void this.readTesseract(box, sampledAt, request).catch(() => {
       if (!request.signal.aborted) {
         trace('speed.ocr.error', {})
-        this.reset()
+        this.clearReading()
       }
     }).finally(() => {
       if (this.pending === request) {
@@ -108,22 +152,33 @@ export class SpeedReader {
     this.accept(parseSpeedTiles(words, box.limit !== null), sampledAt, !!box.limit)
   }
 
-  private accept(parsed: SpeedReading, sampledAt: number, hasSign: boolean): void {
+  private accept(parsed: SpeedReading, sampledAt: number, hasSign: boolean, candidate = 0): void {
     const age = performance.now() - sampledAt
-    if (age >= MAX_SAMPLE_AGE_MS) { this.reset(); return }
+    if (age >= MAX_SAMPLE_AGE_MS) { this.clearReading(); return }
     const reading = this.stable.accept(parsed, sampledAt)
     trace('speed.ocr.result', {
       engine: this.tesseract ? 'tesseract' : 'digits',
-      age, hasSign, hasUnit: Boolean(parsed.unit),
+      age, hasSign, candidate, hasUnit: Boolean(parsed.unit),
       currentRead: parsed.current != null, currentShown: reading.current != null,
       limitRead: parsed.limit != null, limitShown: reading.limit != null
     })
     window.clearTimeout(this.expires)
-    this.expires = window.setTimeout(() => this.update(EMPTY_SPEED), MAX_SAMPLE_AGE_MS - age)
+    this.expires = window.setTimeout(() => {
+      trace('speed.ocr.expired', {})
+      this.update(EMPTY_SPEED)
+    }, MAX_SAMPLE_AGE_MS - age)
     this.update(reading)
   }
 
   reset(): void {
+    // Sample the first frame of a new stream immediately. Failed reads within
+    // the same stream must still respect the sampling interval.
+    this.cancelTrailing()
+    this.nextRead = 0
+    this.clearReading()
+  }
+
+  private clearReading(): void {
     window.clearTimeout(this.expires)
     window.clearTimeout(this.timeout)
     this.pending?.abort()

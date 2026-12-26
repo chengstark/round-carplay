@@ -8,13 +8,19 @@ Google Maps guidance. It is supplemental and may lag or misread digits.
 Use the vehicle speedometer and posted road signs.
 
 The browser samples the upper-right corner of the **main** decoded CarPlay
-VideoFrame (stream 110) before the frame closes. The separate map stream
-remains the round background. The default reader samples up to four times
-per second as frames arrive. It reuses a small canvas and processes the
-pixels locally without encoding a PNG, saving images or calling the backend.
+VideoFrame (stream 110). The separate map stream remains the round background.
+The default reader samples immediately, then at most once every 250 ms.
+If frames arrive in a burst, it retains only the newest skipped frame in
+memory until the next sample. This lets it check the final frame even if
+the stream goes quiet. Each frame is sampled at most once. Confirmation
+and expiry use the original frame arrival time. Resetting the reader releases
+the retained frame. The reader processes pixels locally on a small canvas
+without encoding a PNG, saving images or calling the backend.
 
-The detector locates the light sign and adjacent dark panel or a standalone
-dark speed readout. The matcher normalizes the strokes and compares the unit
+The detector checks candidate light signs with adjacent dark panels and
+standalone dark readouts. A larger map label no longer takes priority over
+a verified panel. Conflicting readable panels are rejected. The matcher
+normalizes the strokes and compares the unit
 as a whole word and the numbers as individual digits against fixed templates.
 It requires a clear winner over the next distinct candidate. A side-clipped digit,
 unrecognized fragment or uncertain split invalidates the entire number.
@@ -26,6 +32,9 @@ needs two plausible readings in the same unit and can change between samples.
 The card shows the latest confirmed number independently for each field.
 Missing or ambiguous digits clear that field. Dashes never count as zero.
 Readings expire 2.5 seconds after capture even if frames stop arriving.
+The main stream can stop updating while the separate map continues.
+Stopping the main stream clears both readings and allows immediate sampling
+on restart. A map-only stream event no longer resets the main reader.
 The card hides when neither value is available. The reader never extrapolates.
 
 The detector targets Google Maps' light rectangular speed-limit sign
@@ -34,9 +43,14 @@ screen. Other sign styles/layouts need validation. Music/Phone replace Maps on
 the shared main stream, so the values disappear until Maps is visible in
 that stream again. The reader does not switch apps or change routes.
 
-Run `node --test scripts/test-speed-ocr.cjs`. Detailed logging records
-`speed.ocr.result` with engine, detection flags and latency, without the
-digits. The CM4 replay used crops of four parked kiosk captures (35 mph limit
+Run `node --test scripts/test-speed-ocr.cjs`.
+When detailed logging is enabled, `speed.ocr.state` records view eligibility,
+session availability and the navigation provider category.
+`speed.ocr.noBox` means no panel geometry
+matched. `speed.ocr.rejected` distinguishes an unreadable unit, missing
+digits and ambiguous panels. `speed.ocr.result` records the candidate index,
+engine, detection flags and latency. `speed.ocr.expired` marks a timeout.
+These events omit the digits. The CM4 replay used crops of four parked kiosk captures (35 mph limit
 and dashes), two surrounding frames and synthetic changing digits. It
 exercised WebCodecs VideoFrame input in an isolated Chromium session.
 Real moving-speed accuracy and the live main-stream layout still need validation.

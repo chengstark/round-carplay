@@ -118,9 +118,13 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
   const [vehicle, setVehicle] = useState<VehicleUiSnapshot | null>(null)
   const [speed, setSpeed] = useState<SpeedReading>(EMPTY_SPEED)
   const speedReader = useRef<SpeedReader | null>(null)
-  const readSpeed = mapVisible && !fullCarPlay && visibleView === 'map' && !carplayPaused &&
-    connection === 'live' && vehicle?.navigation?.active === true &&
-    navigationApp(vehicle.navigation.sourceName) === 'google-maps'
+  const speedView = mapVisible && !fullCarPlay && visibleView === 'map'
+  const speedLive = !carplayPaused && connection === 'live'
+  const speedSource = vehicle?.navigation?.active ? navigationApp(vehicle.navigation.sourceName) : 'inactive'
+  const readSpeed = speedView && speedLive && speedSource === 'google-maps'
+  useEffect(() => {
+    trace('speed.ocr.state', { speedView, speedLive, speedSource })
+  }, [speedView, speedLive, speedSource])
   useEffect(() => {
     if (!readSpeed) return
     const reader = new SpeedReader(setSpeed)
@@ -236,7 +240,7 @@ export default function PlayPortSurface({ view, native = false, bigmapDefaultMod
         switch (message.kind) {
           case 'screen-active':
             if (message.streamType === MAP_SCREEN_STREAM) mapAvailability.stream(message.active)
-            if (!message.active) speedReader.current?.reset()
+            if (message.streamType === MAIN_SCREEN_STREAM && !message.active) speedReader.current?.reset()
             break
           case 'video-config':
             if (message.streamType === MAP_SCREEN_STREAM) mapVideo.configure(message)
