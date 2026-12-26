@@ -1,0 +1,91 @@
+/* Center the two rows in the black cap above the uncropped image. */
+.camera-picture {
+  position: absolute;
+  z-index: 3;
+  top: 5cqw;
+  left: 50%;
+  transform: translateX(-50%);
+  color: #fff;
+  font-size: 3.15cqw;
+  line-height: 1.1;
+  font-weight: 600;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.camera-picture-options, .camera-picture-level {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 9cqw;
+}
+
+.camera-picture button {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding: 0 1.8cqw;
+  background: transparent;
+  border: 0;
+  color: #b8c1c4;
+  font: inherit;
+  touch-action: manipulation;
+}
+
+.camera-picture button:active { transform: scale(.94); }
+.camera-picture button[aria-pressed='true'] {
+  position: relative;
+  color: #d9f58f;
+}
+
+.camera-picture button[aria-pressed='true']::after {
+  content: '';
+  position: absolute;
+  bottom: 1.2cqw;
+  width: 4.5cqw;
+  height: .6cqw;
+  border-radius: 1cqw;
+  background: currentColor;
+}
+
+.camera-picture-level input {
+  width: 37cqw;
+  height: 100%;
+  margin: 0 1.4cqw;
+  appearance: none;
+  background: transparent;
+  touch-action: none;
+  accent-color: #d9f58f;
+}
+
+.camera-picture-level input::-webkit-slider-runnable-track {
+  height: 1.2cqw;
+  border-radius: 1cqw;
+  background: linear-gradient(90deg, #444b4e 49.4%, #b8c1c4 49.4% 50.6%, #444b4e 50.6%);
+}
+
+.camera-picture-level input::-webkit-slider-thumb {
+  appearance: none;
+  width: 5cqw;
+  height: 5cqw;
+  margin-top: -1.9cqw;
+  border-radius: 50%;
+  background: #d9f58f;
+  box-shadow: 0 0 0 .55cqw #000;
+}
+
+.camera-picture-level output {
+  width: 10.5cqw;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.camera-picture-level button { width: 9cqw; }
+.camera-picture-level svg { font-size: 5.2cqw; }
+.camera-picture .camera-picture-retry {
+  position: absolute;
+  inset: auto 0 0;
+  width: 100%;
+  height: 9cqw;
+  color: #ffd19e;
+  background: #000;
+}

@@ -133,7 +133,7 @@ export default function App(): React.JSX.Element {
 
         {cameraVisible && (
           <div className="dashboard-overlay camera-overlay">
-            <Camera settings={settings} />
+            <Camera settings={settings} showAdjustments={!reverse} />
           </div>
         )}
 

@@ -1,4 +1,5 @@
 import type { DongleConfig } from '@carplay/messages'
+import type { CameraPicture } from '../shared/cameraPicture'
 
 export type ExtraConfig = DongleConfig & {
   kiosk: boolean,
@@ -8,6 +9,7 @@ export type ExtraConfig = DongleConfig & {
   cameraResolution: CameraResolution,
   cameraHorizontalFlip: boolean,
   cameraVerticalFlip: boolean,
+  cameraPicture?: CameraPicture,
   gpsSmoothing: number,
   bigmapDefaultMode?: boolean,
   bindings: KeyBindings,

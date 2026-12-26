@@ -31,6 +31,7 @@ type UsbCameraProps = {
   resolution: CameraResolution
   horizontalFlip: boolean
   verticalFlip: boolean
+  filter?: string
   onRotationSave?: (rotation: CameraRotation) => void
   onResolutionSave?: (resolution: CameraResolution) => void
   onHorizontalFlipSave?: (horizontalFlip: boolean) => void
@@ -47,6 +48,7 @@ export default function UsbCamera({
   resolution,
   horizontalFlip,
   verticalFlip,
+  filter = 'none',
   onRotationSave,
   onResolutionSave,
   onHorizontalFlipSave,
@@ -57,6 +59,7 @@ export default function UsbCamera({
   const videoRef = useRef<HTMLVideoElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const guidesRef = useRef<HTMLDivElement>(null)
+  const filterRef = useRef(filter)
   const rotationRef = useRef(rotation)
   const horizontalFlipRef = useRef(horizontalFlip)
   const verticalFlipRef = useRef(verticalFlip)
@@ -90,6 +93,7 @@ export default function UsbCamera({
   }, [verticalFlip])
 
   useEffect(() => setDraftResolution(resolution), [resolution])
+  useEffect(() => { filterRef.current = filter }, [filter])
 
   useEffect(() => {
     let cancelled = false
@@ -143,6 +147,9 @@ export default function UsbCamera({
             horizontalFlipRef.current ? -1 : 1,
             verticalFlipRef.current ? -1 : 1
           )
+          // Only filter the video. Keep the bezel black and the guide colors
+          // unchanged, and never reopen the USB stream while dragging.
+          if (filterRef.current !== 'none') context.filter = filterRef.current
           context.drawImage(video, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight)
           context.restore()
 
