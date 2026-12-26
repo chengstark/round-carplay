@@ -208,18 +208,22 @@ test('standalone Pi backend: current UI/settings, authenticated PlayPort bridge,
   const neutral = { brightness: 100, contrast: 100, saturation: 100 }
   assert.deepEqual(settings.value.cameraPicture, neutral, 'existing cameras start unfiltered')
   const picture = { brightness: 125, contrast: 80, saturation: 0 }
+  assert.deepEqual(settings.value.cameraGuides, { width: 64, angle: 41.5 })
+  const guides = { width: 72, angle: 0 }
   const adjusted = await rpc('settings.save', {
-    ...normalMode.value, cameraVerticalFlip: true, cameraPicture: picture
+    ...normalMode.value, cameraVerticalFlip: true, cameraPicture: picture, cameraGuides: guides
   })
   assert.equal(adjusted.ok, true)
   const savedCamera = JSON.parse(readFileSync(path.join(temporary, 'data/config.json')))
   assert.deepEqual(savedCamera.cameraPicture, picture)
+  assert.deepEqual(savedCamera.cameraGuides, guides)
   assert.equal(savedCamera.cameraVerticalFlip, true)
   assert.equal(savedCamera.bigmapDefaultMode, false)
   const bounded = await rpc('settings.save', {
     ...adjusted.value, cameraPicture: { brightness: -10, contrast: 'bad', saturation: 300 }
   })
   assert.deepEqual(bounded.value.cameraPicture, { brightness: 50, contrast: 100, saturation: 200 })
+  assert.deepEqual(bounded.value.cameraGuides, guides)
   assert.equal((await rpc('settings.save', { ...settings.value, backgroundColor: '#123456' })).ok, true)
   assert.deepEqual((await rpc('settings.get')).value.cameraPicture, neutral)
   assert.equal(JSON.parse(readFileSync(path.join(temporary, 'data/config.json'))).backgroundColor, '#123456')

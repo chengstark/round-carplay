@@ -4,21 +4,29 @@ import type { ExtraConfig } from '../../../main/Globals'
 import {
   cameraPicture, NEUTRAL_PICTURE, PICTURE_RANGES, pictureFilter, type CameraPicture
 } from '../../../shared/cameraPicture'
+import {
+  cameraGuides, DEFAULT_GUIDES, GUIDE_ANGLE_STEP, GUIDE_WIDTH, guideGeometry, type CameraGuides
+} from '../../../shared/cameraGuides'
 import { useCarplayStore } from '../store/store'
 import UsbCamera from './UsbCamera'
+import CameraDrawer from './CameraDrawer'
 import './Camera.css'
 
 interface CameraProps { settings: ExtraConfig | null; showAdjustments: boolean }
-type Adjustment = keyof CameraPicture
+type Adjustments = { cameraPicture: CameraPicture; cameraGuides: CameraGuides }
 
 export default function Camera({ settings, showAdjustments }: CameraProps) {
-  const [selected, setSelected] = useState<Adjustment>('brightness')
-  const [preview, setPreview] = useState<CameraPicture | null>(null)
+  const [pictureKey, setPictureKey] = useState<keyof CameraPicture>('brightness')
+  const [guideKey, setGuideKey] = useState<keyof CameraGuides>('width')
+  const [guidesTab, setGuidesTab] = useState(false)
+  const [aspect, setAspect] = useState(16 / 9)
+  const [preview, setPreview] = useState<Adjustments | null>(null)
   const [failed, setFailed] = useState(false)
-  const picture = preview ?? cameraPicture(settings?.cameraPicture)
-  const { min, max, label } = PICTURE_RANGES[selected]
+  const picture = preview?.cameraPicture ?? cameraPicture(settings?.cameraPicture)
+  const guides = preview?.cameraGuides ?? cameraGuides(settings?.cameraGuides)
+  const geometry = guideGeometry(guides, aspect)
   const pending = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const latest = useRef<CameraPicture | null>(null)
+  const latest = useRef<Adjustments | null>(null)
 
   // Preview every movement, but write only the final values after a drag.
   // A quick exit must also flush the last change, using the latest config.
@@ -29,7 +37,7 @@ export default function Camera({ settings, showAdjustments }: CameraProps) {
     const next = latest.current
     const current = useCarplayStore.getState().settings
     if (!current || !next) return
-    void window.carplay.settings.save({ ...current, cameraPicture: next }).then(() => {
+    void window.carplay.settings.save({ ...current, ...next }).then(() => {
       // The settings broadcast updates the store before the acknowledgement.
       if (latest.current === next) setPreview(null)
     }).catch(() => {
@@ -38,13 +46,23 @@ export default function Camera({ settings, showAdjustments }: CameraProps) {
   }
   useEffect(() => save, [])
 
-  function adjust(next: CameraPicture) {
+  function adjust(nextPicture: CameraPicture, nextGuides: CameraGuides) {
+    const next = { cameraPicture: nextPicture, cameraGuides: nextGuides }
     setFailed(false)
     latest.current = next
     setPreview(next)
     if (pending.current !== null) clearTimeout(pending.current)
     pending.current = setTimeout(save, 300)
   }
+
+  const guideRanges = {
+    width: { ...GUIDE_WIDTH, label: 'Width' },
+    angle: { min: 0, max: geometry.maxAngle, step: GUIDE_ANGLE_STEP, label: 'Angle' }
+  }
+  const { min, max, label, step } = guidesTab ? guideRanges[guideKey] : { ...PICTURE_RANGES[pictureKey], step: 5 }
+  const isAngle = guidesTab && guideKey === 'angle'
+  const value = isAngle ? geometry.angle : guidesTab ? guides.width : picture[pictureKey]
+  const readout = value + (isAngle ? '°' : '%')
 
   return <>
     <UsbCamera
@@ -54,31 +72,47 @@ export default function Camera({ settings, showAdjustments }: CameraProps) {
       horizontalFlip={settings?.cameraHorizontalFlip ?? false}
       verticalFlip={settings?.cameraVerticalFlip ?? false}
       filter={pictureFilter(picture)}
+      geometry={geometry}
+      onGuideAspect={setAspect}
       showControls={false}
     />
     {settings && showAdjustments && (
-      <section className="camera-picture" aria-label="Camera picture">
+      <CameraDrawer onClose={save}>
+        <div className="camera-groups">
+          <button type="button" aria-pressed={!guidesTab} onClick={() => setGuidesTab(false)}>Picture</button>
+          <button type="button" aria-pressed={guidesTab} onClick={() => setGuidesTab(true)}>Guides</button>
+        </div>
         <div className="camera-picture-options">
-          {(Object.keys(PICTURE_RANGES) as Adjustment[]).map(key => (
-            <button key={key} type="button" aria-pressed={selected === key}
-              onClick={() => setSelected(key)}>{PICTURE_RANGES[key].label}</button>
+          {guidesTab ? (Object.keys(guideRanges) as Array<keyof CameraGuides>).map(key => (
+            <button key={key} type="button" aria-pressed={guideKey === key}
+              onClick={() => setGuideKey(key)}>{guideRanges[key].label}</button>
+          )) : (Object.keys(PICTURE_RANGES) as Array<keyof CameraPicture>).map(key => (
+            <button key={key} type="button" aria-pressed={pictureKey === key}
+              onClick={() => setPictureKey(key)}>{PICTURE_RANGES[key].label}</button>
           ))}
         </div>
         <div className="camera-picture-level">
-          <input type="range" aria-label={`Camera ${label.toLowerCase()}`}
-            min={min} max={max} step={5} value={picture[selected]}
-            aria-valuetext={picture[selected] + '%'}
-            onChange={event => adjust({ ...picture, [selected]: event.currentTarget.valueAsNumber })}
+          <input type="range" aria-label={`${guidesTab ? 'Guide' : 'Camera'} ${label.toLowerCase()}`}
+            min={min} max={max} step={step} value={value} aria-valuetext={readout}
+            onChange={event => {
+              const level = event.currentTarget.valueAsNumber
+              if (guidesTab) adjust(picture, { ...guides, [guideKey]: level })
+              else adjust({ ...picture, [pictureKey]: level }, guides)
+            }}
             onPointerUp={save} onBlur={save} />
-          <output>{picture[selected]}%</output>
-          <button type="button" aria-label="Reset camera picture" title="Reset all three adjustments"
-            onClick={() => { adjust({ ...NEUTRAL_PICTURE }); save() }}>
+          <output>{readout}</output>
+          <button type="button" aria-label={guidesTab ? 'Reset parking guides' : 'Reset camera picture'}
+            onClick={() => {
+              if (guidesTab) adjust(picture, DEFAULT_GUIDES)
+              else adjust(NEUTRAL_PICTURE, guides)
+              save()
+            }}>
             <RestartAltRoundedIcon />
           </button>
         </div>
         {failed && <button className="camera-picture-retry" type="button"
-          onClick={() => { adjust({ ...picture }); save() }}>Save failed · Retry</button>}
-      </section>
+          onClick={() => { adjust(picture, guides); save() }}>Save failed · Retry</button>}
+      </CameraDrawer>
     )}
   </>
 }

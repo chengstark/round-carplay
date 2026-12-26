@@ -1,10 +1,48 @@
-/* Center the two rows in the black cap above the uncropped image. */
+.camera-dismiss, .camera-drawer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.camera-dismiss, .camera-pull {
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+
+.camera-drawer {
+  pointer-events: none;
+  z-index: 4;
+}
+
+.camera-pull {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 14%;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.camera-pull::after {
+  content: '';
+  position: absolute;
+  top: 2.2cqw;
+  left: 46%;
+  width: 8%;
+  height: .85cqw;
+  border-radius: 1cqw;
+  background: #d6ddde;
+}
+
 .camera-picture {
   position: absolute;
-  z-index: 3;
-  top: 5cqw;
-  left: 50%;
-  transform: translateX(-50%);
+  inset: 0 0 auto;
+  background: #000;
+  padding-top: 3.1cqw;
+  transform: translateY(-100%);
+  transition: transform 180ms ease-out;
   color: #fff;
   font-size: 3.15cqw;
   line-height: 1.1;
@@ -13,11 +51,31 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+.camera-drawer[data-open='true'] .camera-picture {
+  transform: translateY(0);
+  pointer-events: auto;
+}
+.camera-drawer[data-dragging='true'] .camera-picture { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .camera-picture { transition: none; }
+}
+
+.camera-groups {
+  display: flex;
+  justify-content: center;
+  margin: 0 auto;
+  width: 32cqw;
+  height: 6.5cqw;
+  padding: .45cqw;
+  border-radius: 5cqw;
+  background: #1e2528;
+}
+
 .camera-picture-options, .camera-picture-level {
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 9cqw;
+  height: 7.8cqw;
 }
 
 .camera-picture button {
@@ -33,15 +91,25 @@
 }
 
 .camera-picture button:active { transform: scale(.94); }
-.camera-picture button[aria-pressed='true'] {
+.camera-groups button {
+  flex: 1;
+  border-radius: inherit;
+  font-size: 2.95cqw;
+}
+.camera-groups button[aria-pressed='true'] {
+  color: #0a1008;
+  background: #d9f58f;
+}
+
+.camera-picture-options button[aria-pressed='true'] {
   position: relative;
   color: #d9f58f;
 }
 
-.camera-picture button[aria-pressed='true']::after {
+.camera-picture-options button[aria-pressed='true']::after {
   content: '';
   position: absolute;
-  bottom: 1.2cqw;
+  bottom: .65cqw;
   width: 4.5cqw;
   height: .6cqw;
   border-radius: 1cqw;

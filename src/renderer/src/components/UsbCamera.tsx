@@ -22,6 +22,7 @@ import {
 } from '../../../main/Globals'
 import ParkingGuides from './ParkingGuides'
 import { cameraFrame } from '../utils/cameraFrame'
+import type { guideGeometry } from '../../../shared/cameraGuides'
 
 type CameraStatus = 'connecting' | 'streaming' | 'error'
 
@@ -32,6 +33,8 @@ type UsbCameraProps = {
   horizontalFlip: boolean
   verticalFlip: boolean
   filter?: string
+  geometry?: ReturnType<typeof guideGeometry>
+  onGuideAspect?: (aspect: number) => void
   onRotationSave?: (rotation: CameraRotation) => void
   onResolutionSave?: (resolution: CameraResolution) => void
   onHorizontalFlipSave?: (horizontalFlip: boolean) => void
@@ -49,6 +52,8 @@ export default function UsbCamera({
   horizontalFlip,
   verticalFlip,
   filter = 'none',
+  geometry,
+  onGuideAspect,
   onRotationSave,
   onResolutionSave,
   onHorizontalFlipSave,
@@ -133,8 +138,11 @@ export default function UsbCamera({
           if (guides) {
             const w = Math.floor(guideWidth) / pixelRatio + 'px'
             const h = Math.floor(guideHeight) / pixelRatio + 'px'
-            if (guides.style.width !== w) guides.style.width = w
-            if (guides.style.height !== h) guides.style.height = h
+            if (guides.style.width !== w || guides.style.height !== h) {
+              guides.style.width = w
+              guides.style.height = h
+              onGuideAspect?.(guideWidth / guideHeight)
+            }
           }
 
           context.setTransform(1, 0, 0, 1, 0, 0)
@@ -223,7 +231,7 @@ export default function UsbCamera({
       stream?.getTracks().forEach(track => track.stop())
       if (videoRef.current) videoRef.current.srcObject = null
     }
-  }, [deviceId, resolution, showControls])
+  }, [deviceId, resolution, showControls, onGuideAspect])
 
   const updateDraftRotation = (value: number): void => {
     const normalized = ((Math.round(value) % 360) + 360) % 360
@@ -291,7 +299,7 @@ export default function UsbCamera({
           position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)',
           pointerEvents: 'none'
         }}>
-          <ParkingGuides />
+          <ParkingGuides geometry={geometry} />
         </div>
         {!hasFrame && (
           <div style={{

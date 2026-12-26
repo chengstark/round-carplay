@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DEFAULT_CONFIG } from '../main/carplay/DongleDriver'
 import { cameraPicture } from '../shared/cameraPicture'
+import { cameraGuides } from '../shared/cameraGuides'
 import {
   CAMERA_RESOLUTIONS,
   type CameraResolution,
@@ -107,6 +108,7 @@ function normalizeConfig(value: Partial<ExtraConfig> & LegacyCameraConfig): Extr
   merged.cameraHorizontalFlip = merged.cameraHorizontalFlip === true
   merged.cameraVerticalFlip = merged.cameraVerticalFlip === true
   merged.cameraPicture = cameraPicture(merged.cameraPicture)
+  merged.cameraGuides = cameraGuides(merged.cameraGuides)
   merged.gpsSmoothing = Math.min(0.9, Math.max(0, finiteNumber(merged.gpsSmoothing, 0.55)))
   merged.bigmapDefaultMode = current.bigmapDefaultMode !== false
   // This runtime is a CarPlay display/controller only. Persist the direct
