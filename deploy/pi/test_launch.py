@@ -123,6 +123,7 @@ class LaunchTests(unittest.TestCase):
         self.assertIn('/usr/bin/chromium', argv)
         self.assertIn('--app=http://127.0.0.1:4000/', argv)
         self.assertIn('--disable-gpu-rasterization', argv)
+        self.assertIn('--disable-features=EyeDropper,WebRtcPipeWireCamera', argv)
         self.assertNotIn('--disable-gpu', argv)
         self.assertNotIn('--disable-accelerated-video-decode', argv)
         self.assertNotIn('--no-sandbox', argv)

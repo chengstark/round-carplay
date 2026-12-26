@@ -21,6 +21,7 @@ import {
   type CameraRotation
 } from '../../../main/Globals'
 import ParkingGuides from './ParkingGuides'
+import { cameraFrame } from '../utils/cameraFrame'
 
 type CameraStatus = 'connecting' | 'streaming' | 'error'
 
@@ -55,6 +56,7 @@ export default function UsbCamera({
 }: UsbCameraProps): React.JSX.Element {
   const videoRef = useRef<HTMLVideoElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const guidesRef = useRef<HTMLDivElement>(null)
   const rotationRef = useRef(rotation)
   const horizontalFlipRef = useRef(horizontalFlip)
   const verticalFlipRef = useRef(verticalFlip)
@@ -108,10 +110,10 @@ export default function UsbCamera({
         video.videoWidth > 0 && video.videoHeight > 0 && video.currentTime !== lastVideoTime
       ) {
         lastVideoTime = video.currentTime
-        const bounds = canvas.getBoundingClientRect()
+        // Use the panel's layout size, before any HDMI aspect correction.
         const pixelRatio = window.devicePixelRatio || 1
-        const width = Math.max(1, Math.round(bounds.width * pixelRatio))
-        const height = Math.max(1, Math.round(bounds.height * pixelRatio))
+        const width = Math.max(1, Math.round(canvas.clientWidth * pixelRatio))
+        const height = Math.max(1, Math.round(canvas.clientHeight * pixelRatio))
         if (canvas.width !== width || canvas.height !== height) {
           canvas.width = width
           canvas.height = height
@@ -120,14 +122,16 @@ export default function UsbCamera({
         const context = canvas.getContext('2d', { alpha: false })
         if (context) {
           const radians = (rotationRef.current * Math.PI) / 180
-          const cosine = Math.abs(Math.cos(radians))
-          const sine = Math.abs(Math.sin(radians))
-          const scale = Math.max(
-            (cosine * width + sine * height) / video.videoWidth,
-            (sine * width + cosine * height) / video.videoHeight
+          const { drawWidth, drawHeight, guideWidth, guideHeight } = cameraFrame(
+            video.videoWidth, video.videoHeight, width, height, radians, !showControls
           )
-          const drawWidth = video.videoWidth * scale
-          const drawHeight = video.videoHeight * scale
+          const guides = guidesRef.current
+          if (guides) {
+            const w = Math.floor(guideWidth) / pixelRatio + 'px'
+            const h = Math.floor(guideHeight) / pixelRatio + 'px'
+            if (guides.style.width !== w) guides.style.width = w
+            if (guides.style.height !== h) guides.style.height = h
+          }
 
           context.setTransform(1, 0, 0, 1, 0, 0)
           context.fillStyle = '#000'
@@ -212,7 +216,7 @@ export default function UsbCamera({
       stream?.getTracks().forEach(track => track.stop())
       if (videoRef.current) videoRef.current.srcObject = null
     }
-  }, [deviceId, resolution])
+  }, [deviceId, resolution, showControls])
 
   const updateDraftRotation = (value: number): void => {
     const normalized = ((Math.round(value) % 360) + 360) % 360
@@ -276,7 +280,12 @@ export default function UsbCamera({
         transform: 'translate(-50%, -50%)', overflow: 'hidden', background: '#000'
       } : { position: 'absolute', inset: 0, overflow: 'hidden', background: '#000' }}>
         <canvas ref={canvasRef} aria-label="USB backup camera" style={{ width: '100%', height: '100%', display: 'block' }} />
-        <ParkingGuides />
+        <div ref={guidesRef} style={{
+          position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)',
+          pointerEvents: 'none'
+        }}>
+          <ParkingGuides />
+        </div>
         {!hasFrame && (
           <div style={{
             position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column',

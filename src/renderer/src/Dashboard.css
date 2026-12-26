@@ -109,9 +109,31 @@
   mask-image: radial-gradient(circle at 50% 70%, black 4cqw, transparent 16cqw);
 }
 
-.dock-toggle {
+/* Catch the whole dismissal tap above CarPlay but below the dock icons. */
+.dock-dismiss {
+  position: absolute;
+  inset: 0;
+  z-index: 39;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.dock-swipe-zone {
   position: absolute;
   z-index: 41;
+  inset: 90% 0 0;
+  touch-action: none;
+}
+
+/* Leave the Phone button and the gaps between icons reachable when open. */
+.dock-swipe-zone[data-open='true'] { pointer-events: none; }
+
+.dock-toggle {
+  position: absolute;
+  pointer-events: auto;
   left: 50%;
   bottom: 0;
   transform: translateX(-50%);
@@ -121,7 +143,7 @@
   border: 0;
   background: transparent;
   cursor: pointer;
-  touch-action: manipulation;
+  touch-action: none;
   -webkit-tap-highlight-color: transparent;
   transition: transform 180ms cubic-bezier(.22, 1, .36, 1), opacity 130ms ease;
 }

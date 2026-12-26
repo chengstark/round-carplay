@@ -173,6 +173,9 @@ def main():
         command = ['/usr/bin/cage', '-s', '--', sys.executable, str(current / 'deploy/kiosk_watchdog.py'),
                    '/usr/bin/chromium', '--ozone-platform=wayland',
                    '--disable-gpu-rasterization',
+                   # Use the UVC device directly. An unattended Wayland kiosk
+                   # cannot answer the PipeWire camera portal dialog.
+                   '--disable-features=EyeDropper,WebRtcPipeWireCamera',
                    '--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream',
                    '--no-first-run', '--no-default-browser-check', '--disable-session-crashed-bubble',
                    '--disable-notifications', '--password-store=basic',

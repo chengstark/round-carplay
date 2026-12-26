@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import AccessTimeRoundedIcon from '@mui/icons-material/AccessTimeRounded'
 import CameraAltRoundedIcon from '@mui/icons-material/CameraAltRounded'
 import MusicNoteRoundedIcon from '@mui/icons-material/MusicNoteRounded'
@@ -155,14 +155,7 @@ export default function App(): React.JSX.Element {
         )}
 
         {mapVisible && (
-          <button
-            type="button"
-            className="dock-toggle"
-            aria-label={mapControlsOpen ? 'Hide dashboard controls' : 'Show dashboard controls'}
-            aria-expanded={mapControlsOpen}
-            aria-controls="dashboard-controls"
-            onClick={() => setMapControlsOpen(open => !open)}
-          />
+          <DockToggle open={mapControlsOpen} onChange={setMapControlsOpen} />
         )}
 
         {!settingsOpen && !reverse && !clockOpen && (
@@ -210,6 +203,48 @@ export default function App(): React.JSX.Element {
         )}
       </section>
     </div>
+  )
+}
+
+function DockToggle({ open, onChange }: { open: boolean; onChange(open: boolean): void }) {
+  const start = useRef<{ id: number; x: number; y: number } | null>(null)
+  const dragged = useRef(false)
+  return (
+    <>
+      {open && (
+        <button type="button" className="dock-dismiss" tabIndex={-1}
+          aria-label="Dismiss dashboard controls" onClick={() => onChange(false)} />
+      )}
+      <div className="dock-swipe-zone" data-open={open}
+        onPointerDown={event => {
+          if (!event.isPrimary || event.button !== 0) return
+          dragged.current = false
+          if (open) return
+          start.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
+          // Keep the original tap target even when a swipe leaves the bottom edge.
+          if (event.target instanceof Element) event.target.setPointerCapture(event.pointerId)
+        }}
+        onPointerCancel={() => { start.current = null }}
+        onPointerUp={event => {
+          const down = start.current
+          if (!down || down.id !== event.pointerId) return
+          start.current = null
+          const bounds = event.currentTarget.parentElement!.getBoundingClientRect()
+          const dx = Math.abs(event.clientX - down.x) / bounds.width
+          const up = (down.y - event.clientY) / bounds.height
+          dragged.current = Math.hypot(dx, up) > .035
+          if (up >= .075 && up > dx) onChange(true)
+        }}>
+        <button type="button" className="dock-toggle"
+          aria-label={open ? 'Hide dashboard controls' : 'Show dashboard controls'}
+          aria-expanded={open} aria-controls="dashboard-controls"
+          onClick={event => {
+            // A captured swipe can generate a click after opening. Keep keyboard clicks.
+            if (!dragged.current || event.detail === 0) onChange(!open)
+          }}
+        />
+      </div>
+    </>
   )
 }
 
