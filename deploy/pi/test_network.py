@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -86,6 +88,92 @@ class NetworkRestartTests(unittest.TestCase):
                 ])
 
 
+class PhoneWarmupTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+        self.state = home / '.local/share/round-carplay-pi/state'
+        self.state.mkdir(parents=True)
+        self.phone = '00:11:22:33:44:55'
+        self.settings = home / '.config/round-carplay-deploy/settings.json'
+        self.settings.parent.mkdir(parents=True)
+        self.settings.write_text(json.dumps({'phone': self.phone}))
+        self.marker = home / 'internet'
+        self.marker.touch()
+        self.flags = dict(Paired=True, Bonded=True, Trusted=True, Blocked=False, Connected=False)
+        manager = MagicMock()
+        manager.GetManagedObjects.return_value = {
+            '/org/bluez/hci0/dev_00_11_22_33_44_55': {'org.bluez.Device1': self.flags}}
+        dbus = SimpleNamespace(SystemBus=MagicMock(), Interface=MagicMock(return_value=manager))
+        self.link = MagicMock()
+        self.sockets = MagicMock()
+        self.sockets.socket.return_value.__enter__.return_value = self.link
+        self.elapsed = 0
+
+        def wait(readers, _writers, _errors, delay):
+            self.elapsed += delay
+            return [], [], []
+
+        self.logs = io.StringIO()
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        for ctx in [
+            patch.dict('sys.modules', {'dbus': dbus}), patch.object(Path, 'home', return_value=home),
+            patch.object(network, 'INTERNET_MODE', self.marker), patch.object(network, 'socket', self.sockets),
+            patch.object(network, 'time', SimpleNamespace(monotonic=lambda: self.elapsed)),
+            patch.object(network.select, 'select', side_effect=wait), contextlib.redirect_stdout(self.logs)
+        ]:
+            stack.enter_context(ctx)
+
+    def test_requires_explicit_idle_trusted_bond(self):
+        for key, original in list(self.flags.items()):
+            for value in [None, not original]:
+                with self.subTest(key=key, value=value):
+                    if value is None:
+                        del self.flags[key]
+                    else:
+                        self.flags[key] = value
+                    network.warm_phone()
+                    self.sockets.socket.assert_not_called()
+            self.flags[key] = original
+
+    def test_enrollment_and_malformed_address_skip_the_page(self):
+        for name in ['phone-connect-hold', 'phone-pair-request']:
+            (self.state / name).touch()
+            network.warm_phone()
+            (self.state / name).unlink()
+        self.settings.write_text('{"phone":"invalid"}')
+        network.warm_phone()
+        self.sockets.socket.assert_not_called()
+
+    def test_only_opens_sdp_and_bounds_lifetime_during_slow_hotspot_start(self):
+        network.warm_phone()
+        self.link.connect.assert_called_once_with((self.phone, 1))
+        self.link.send.assert_not_called()
+        self.link.sendall.assert_not_called()
+        self.sockets.socket.return_value.__exit__.assert_called_once()
+        self.assertEqual(self.elapsed, 16)
+        self.assertNotIn(self.phone, self.logs.getvalue())
+
+    def test_releases_before_native_timeout_or_on_new_pair_request(self):
+        self.marker.unlink()
+        network.warm_phone()
+        self.assertEqual(self.elapsed, 5)
+        self.link.connect.side_effect = lambda _: (self.state / 'phone-connect-hold').touch()
+        network.warm_phone()
+        self.assertEqual(self.elapsed, 5)
+        self.assertEqual(self.sockets.socket.return_value.__exit__.call_count, 2)
+
+    def test_page_failure_closes_and_never_logs_phone_or_retries(self):
+        self.link.connect.side_effect = OSError(112, 'Host down ' + self.phone)
+        network.warm_phone()
+        self.link.connect.assert_called_once()
+        self.sockets.socket.return_value.__exit__.assert_called_once()
+        self.assertIn('errno=112', self.logs.getvalue())
+        self.assertNotIn(self.phone, self.logs.getvalue())
+
+
 class WifiModeTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -121,7 +209,7 @@ class WifiModeTests(unittest.TestCase):
         ]:
             patcher = patch.object(network, target, **kwargs)
             patcher.start(); self.addCleanup(patcher.stop)
-        patcher = patch.object(network.pwd, 'getpwnam', return_value=SimpleNamespace(pw_gid=1000, pw_dir=str(root)))
+        patcher = patch.object(network.pwd, 'getpwnam', return_value=SimpleNamespace(pw_uid=1000, pw_gid=1000, pw_dir=str(root)))
         patcher.start(); self.addCleanup(patcher.stop)
         patcher = patch.object(network.os, 'chown')
         patcher.start(); self.addCleanup(patcher.stop)
@@ -165,17 +253,34 @@ class WifiModeTests(unittest.TestCase):
         self.assertIn('method=shared', self.profile.read_text())
         self.assertNotIn(config['carPassword'], str(self.commands))
         self.assertNotIn(config['carPassword'], json.dumps(result))
-        self.assertIn(('bluetoothctl', '--timeout', '5', 'disconnect', '00:11:22:33:44:55'), self.commands)
+        warm = next(c for c in self.commands if c[0] == 'systemd-run')
+        self.assertIn('--uid=1000', warm)
+        self.assertNotIn('00:11:22:33:44:55', warm)
+        self.assertLess(self.commands.index(warm), next(i for i,c in enumerate(self.commands) if 'up' in c))
+        self.assertFalse(any('disconnect' in c for c in self.commands))
         self.assertFalse(any('remove' in command for command in self.commands), 'network switching must retain the phone bond')
         before = list(self.commands)
         self.assertTrue(network.set_mode('carplay')['ok'])
+        self.assertNotIn(warm, self.commands[len(before):])
         self.assertFalse(any(c[0] == 'systemctl' and ('stop' in c or 'restart' in c) for c in self.commands[len(before):]), 'same mode must not interrupt CarPlay')
+
+    def test_warmup_is_optional_if_transient_service_unavailable(self):
+        def service(*args, **kwargs):
+            if args[0] == 'systemd-run':
+                raise RuntimeError('unavailable')
+            return self.run_command(*args, **kwargs)
+        with patch.object(network, 'run', side_effect=service):
+            self.assertTrue(network.set_mode('carplay')['ok'])
+        self.assertIn(('systemctl', '--no-block', 'start', 'round-carplay-playport.service'), self.commands)
 
     def test_return_to_internet_restores_selected_network_and_preserves_ap_identity(self):
         network.set_mode('carplay')
         original = json.loads(self.mode.read_text())
         result = network.set_mode('internet')
         self.assertTrue(result['ok'])
+        stop = self.commands.index(('systemctl', 'stop', network.PHONE_WARMUP))
+        disconnect = self.commands.index(('bluetoothctl', '--timeout', '5', 'disconnect', '00:11:22:33:44:55'))
+        self.assertLess(stop, disconnect)
         self.assertEqual(self.current, 'home-uuid')
         updated = json.loads(self.mode.read_text())
         self.assertEqual(updated['mode'], 'internet')
@@ -191,6 +296,7 @@ class WifiModeTests(unittest.TestCase):
         self.fail_car = True
         result = network.set_mode('carplay')
         self.assertFalse(result['ok'])
+        self.assertIn(('systemctl', 'stop', network.PHONE_WARMUP), self.commands)
         self.assertEqual(self.current, 'home-uuid')
         self.assertEqual(json.loads(self.mode.read_text())['mode'], 'internet')
         self.assertIn('Restored', result['message'])

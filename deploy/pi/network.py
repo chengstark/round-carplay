@@ -8,6 +8,8 @@ from pathlib import Path
 import pwd
 import re
 import secrets
+import select
+import socket
 import ssl
 import subprocess
 import sys
@@ -25,6 +27,7 @@ CAR_PROFILE = Path('/etc/NetworkManager/system-connections/round-carplay-car.nmc
 CAR_ADDRESS = '10.42.0.1'
 INTERNET_MODE = Path('/etc/round-carplay/internet-mode')
 MODE_LOCK = Path('/run/lock/round-carplay-network.lock')
+PHONE_WARMUP = 'round-carplay-phone-warmup.service'
 
 
 def diagnostic(event, detail=None):
@@ -150,20 +153,88 @@ def remember_internet(current, ssid):
         write_private(MODE_FILE, config)
 
 
+def saved_phone(home):
+    settings = home / '.config/round-carplay-deploy/settings.json'
+    phone = json.loads(settings.read_text()).get('phone')
+    if isinstance(phone, str) and re.fullmatch(r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}', phone):
+        return phone
+
+
 def disconnect_phone_transport():
-    """End the old link, retaining the bond, before advertising new Wi-Fi."""
+    """End the old link without removing the saved pairing."""
     try:
         account = pwd.getpwnam(USER_FILE.read_text().strip())
-        settings = Path(account.pw_dir) / '.config/round-carplay-deploy/settings.json'
-        phone = json.loads(settings.read_text()).get('phone', '')
-    except (OSError, ValueError, KeyError):
+        phone = saved_phone(Path(account.pw_dir))
+    except (OSError, ValueError, KeyError, AttributeError):
         return
-    if not isinstance(phone, str) or not re.fullmatch(r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}', phone):
+    if not phone:
         return
     try:
         run('bluetoothctl', '--timeout', '5', 'disconnect', phone, timeout=8)
     except (RuntimeError, subprocess.TimeoutExpired):
         pass  # A phone which is already disconnected needs no cleanup.
+
+
+def phone_can_warm(phone):
+    """Fail closed unless BlueZ confirms the saved, idle and authorized device."""
+    import dbus
+    bus = dbus.SystemBus()
+    manager = dbus.Interface(bus.get_object('org.bluez', '/'), 'org.freedesktop.DBus.ObjectManager')
+    objects = manager.GetManagedObjects(timeout=2)
+    device = objects.get('/org/bluez/hci0/dev_' + phone.upper().replace(':', '_'), {}).get('org.bluez.Device1', {})
+    return (all(device.get(key) for key in ('Paired', 'Bonded', 'Trusted'))
+            and not device.get('Connected', True) and not device.get('Blocked', True))
+
+
+def warm_phone():
+    """Overlap one Bluetooth page with hotspot setup. PlayPort still owns iAP."""
+    home = Path.home()
+    state = home / '.local/share/round-carplay-pi/state'
+
+    def enrolling():
+        return (state / 'phone-connect-hold').exists() or (state / 'phone-pair-request').exists()
+
+    start = time.monotonic()
+    try:
+        phone = saved_phone(home)
+        if not phone or not phone_can_warm(phone) or enrolling():
+            return
+        # SDP is PSM 1. Send no data, open no CarPlay profile and never issue
+        # Device.Disconnect. The authenticated profile can reuse the radio link.
+        with socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP) as link:
+            link.settimeout(6)
+            link.connect((phone, 1))
+            print(f'Saved phone Bluetooth link ready after {time.monotonic()-start:.2f}s', flush=True)
+            deadline = start + 16
+            while not enrolling():
+                # Drop our socket shortly after PlayPort starts, before its first
+                # 8s timeout checks Connected. Never mask a stalled iAP attempt.
+                now = time.monotonic()
+                if not INTERNET_MODE.exists():
+                    deadline = min(deadline, now + 5)
+                if now >= deadline or select.select([link], [], [], min(.25, deadline-now))[0]:
+                    break
+    except Exception as error:
+        # The native bridge handles all retries, including absent phones.
+        print(f'Saved phone warmup skipped after {time.monotonic()-start:.2f}s '
+              f'({type(error).__name__}, errno={getattr(error, "errno", None)})', flush=True)
+
+
+def phone_warmup_service(start):
+    """Run outside the mode lock and without access to the root Wi-Fi secrets."""
+    try:
+        if start:
+            account = pwd.getpwnam(USER_FILE.read_text().strip())
+            if not account.pw_uid:
+                return
+            run('systemd-run', '--collect', '--unit=' + PHONE_WARMUP, '--uid=' + str(account.pw_uid),
+                '--property=RuntimeMaxSec=18s', '--property=TimeoutStopSec=1s',
+                '/usr/local/sbin/round-carplay-network', 'warm-phone', timeout=3)
+        else:
+            run('systemctl', 'stop', PHONE_WARMUP, timeout=3)
+    except (OSError, KeyError, RuntimeError, subprocess.TimeoutExpired):
+        # Optional optimization. A finished transient unit is already unloaded.
+        pass
 
 
 def apply_host_policy():
@@ -196,9 +267,16 @@ def set_mode(mode):
         apply_host_policy()
         return {**mode_status(), 'ok': True, 'message': 'Already using ' + mode + ' mode.'}
     run('systemctl', 'stop', 'round-carplay-playport.service', timeout=25)
+    entering = mode == 'carplay' and old_config.get('mode') == 'internet'
     try:
-        disconnect_phone_transport()
+        # The previous session was torn down on exit to Internet mode. Do
+        # not disconnect an incoming phone just as we start CarPlay again.
+        if not entering:
+            phone_warmup_service(False)
+            disconnect_phone_transport()
         mode_priorities(config, mode)
+        if entering:
+            phone_warmup_service(True)
         nm('--wait', '30', 'connection', 'up', 'uuid', target, 'ifname', INTERFACE)
         if active_uuid() != target:
             raise RuntimeError('The requested Wi-Fi mode did not activate')
@@ -212,6 +290,8 @@ def set_mode(mode):
                 'CarPlay mode ready. The iPhone reconnects to the Pi’s Wi-Fi.' if mode == 'carplay' else
                 'Internet mode ready. CarPlay is paused; updates and home-network access are available.'}
     except (RuntimeError, subprocess.TimeoutExpired):
+        if entering:
+            phone_warmup_service(False)
         diagnostic('mode.rollback', {'target': mode, 'restoring': old_config.get('mode')})
         write_private(MODE_FILE, old_config)
         mode_priorities(old_config, old_config['mode'])
@@ -449,6 +529,7 @@ def connect(request):
     run('systemctl', 'stop', 'round-carplay-playport.service', timeout=25)
     created = None
     try:
+        phone_warmup_service(False)
         disconnect_phone_transport()
         if saved and not password:
             nm('--wait', '30', 'connection', 'up', 'uuid', saved['uuid'], 'ifname', INTERFACE)
@@ -493,6 +574,9 @@ def connect(request):
 
 
 def main():
+    if sys.argv[1:] == ['warm-phone'] and os.geteuid() != 0:
+        warm_phone()
+        return
     if os.geteuid() != 0 or len(sys.argv) != 2 or sys.argv[1] not in ('scan', 'connect', 'sync', 'recover', 'boot', 'status', 'mode', 'carplay', 'internet'):
         raise SystemExit('Use the installed privileged network helper')
     command = sys.argv[1]

@@ -8,15 +8,33 @@ to reconnect, or enter a replacement password. The current network can also be
 selected to reconnect. Passwords travel to the privileged helper through stdin
 and stay in NetworkManager's protected profiles, outside application releases.
 
-A switch stops the current PlayPort host, joins the chosen network, saves the
-new Wi-Fi/address information privately and starts PlayPort again. The local
-dashboard stays available. If joining fails, the helper attempts to restore the
-previous profile. NetworkManager address-change events refresh PlayPort's bind
-address and Wi-Fi handoff settings. A timer checks the saved connection every
-45 seconds and attempts reconnection if it is down. Wi-Fi power saving is
-disabled in the active profile and driver.
+Joining an existing network pauses PlayPort in Internet mode. The dashboard
+stays available. If joining fails, the helper attempts to restore the previous
+profile. A timer checks the selected network every 45 seconds.
 
-This feature chooses existing Wi-Fi networks. It does not create a Pi hotspot.
+## Returning to CarPlay mode
+
+Settings → Developer → CarPlay mode starts the Pi hotspot. While the hotspot
+starts, the kiosk user opens one Bluetooth service discovery channel to the
+saved, trusted phone. PlayPort can reuse this link when it starts. The helper
+exchanges no application data and closes its socket within 16 seconds. Pairing
+requests take precedence. If the phone is absent, PlayPort retries as usual.
+Switching back to Internet mode stops the helper and PlayPort and releases
+the phone connection without deleting the bond.
+
+To review the last switch after returning to Internet mode, compare the
+timestamps from the same attempt in the journal.
+
+```sh
+journalctl -b -u round-carplay-phone-warmup.service -u round-carplay-playport.service -o short-monotonic
+```
+
+A Bluetooth link alone does not establish a CarPlay session. Check for the
+RFCOMM channel opening, the Wi-Fi handoff and an active CarPlay session in
+that order. The connection diagnostic reports live status only. Internet
+mode deliberately stops the host, so the core services check will fail there.
+The early connection runs on an Internet → CarPlay switch. Installing the
+updated root network helper is required on existing devices.
 
 ## Update-button behavior
 

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from http.client import HTTPException
 from pathlib import Path
 import re
 import ssl
@@ -13,6 +14,7 @@ import urllib.request
 
 
 CONFIG = Path.home() / ".config/round-carplay-deploy/settings.json"
+NETWORK = Path("/etc/round-carplay/network.json")
 IAP_ACCESSORY = "00000000-deca-fade-deca-deafdecacaff"
 CARPLAY_DISCOVERY = "ec884348-cd41-40a2-9727-575d50bf1fd3"
 
@@ -30,39 +32,48 @@ def flag(text: str, label: str) -> bool:
     return bool(re.search(rf"^\s*{re.escape(label)}:\s*yes\s*$", text, re.MULTILINE))
 
 
-def session_is_active() -> bool:
-    # This is the local host's self-signed HTTPS endpoint. A past journal entry
-    # must never be treated as proof that the phone is still connected.
+def connection_stage() -> str:
+    # A single live snapshot follows the current bootstrap even if PlayPort
+    # retries within one systemd invocation. Previous journal entries can
+    # belong to another attempt or an earlier switch to CarPlay mode.
     try:
         with urllib.request.urlopen(
             'https://127.0.0.1:8080/api/status', timeout=3,
             context=ssl._create_unverified_context(),
         ) as response:
-            return json.load(response).get('sessionActive') is True
-    except (OSError, ValueError, AttributeError):
-        return False
+            report = json.load(response)
+        if report.get('sessionActive') is True:
+            return 'active'
+        stage = report.get('wirelessStage')
+        if report.get('sessionActive') is False and stage in ('starting', 'bluetooth', 'handshake', 'wifi'):
+            return stage
+    except (OSError, HTTPException, ValueError, AttributeError):
+        pass
+    return 'unknown'
 
 
 def main() -> int:
     try:
         settings = json.loads(CONFIG.read_text())
         phone = str(settings["phone"]).upper()
-        configured_ssid = str(settings["ssid"])
-    except (OSError, ValueError, KeyError):
+        # The launcher's active hotspot profile overrides the saved home SSID.
+        profile = json.loads(NETWORK.read_text()) if NETWORK.exists() else settings
+        configured_ssid = profile["ssid"]
+        configured_address = profile.get('address')
+    except (OSError, ValueError, KeyError, TypeError):
         print("FAIL configuration: private Pi settings are missing or invalid")
         return 2
 
     controller = command(["bluetoothctl", "show"])
     phone_info = command(["bluetoothctl", "info", phone])
-    journal = command(
-        [
-            "journalctl", "-u", "round-carplay-playport.service", "-b",
-            "--since", "15 minutes ago", "--no-pager",
-        ],
-        timeout=15,
-    )
-    active_ssid = command(["iwgetid", "-r"]).strip()
-    address = command(["hostname", "-I"]).strip()
+    # iwgetid may be empty for a hosted AP. An Ethernet IP alone cannot
+    # confirm the Wi-Fi handoff either.
+    radio = command(["iw", "dev", "wlan0", "info"])
+    ssid = re.search(r"^\s*ssid (.+)$", radio, re.MULTILINE)
+    active_ssid = ssid.group(1) if ssid else command(["iwgetid", "wlan0", "-r"]).strip()
+    addresses = re.findall(r"\binet ([0-9.]+)/", command(["ip", "-o", "-4", "address", "show", "dev", "wlan0", "scope", "global"]))
+    wifi_ready = bool(active_ssid and active_ssid == configured_ssid and addresses
+                      and (not configured_address or configured_address in addresses))
     throttled = command(["vcgencmd", "get_throttled"]).strip()
     services = {
         name: command(["systemctl", "is-active", name]).strip()
@@ -72,8 +83,15 @@ def main() -> int:
             "round-carplay-browser-kiosk.service",
         )
     }
-    rfcomm_open = bool(re.search(r'bt-bridge: RFCOMM channel open\s*$', journal, re.MULTILINE))
-    active = session_is_active()
+    stage = connection_stage() if services["round-carplay-playport.service"] == "active" else "unknown"
+    active = stage == "active"
+    rfcomm_open = stage in ("handshake", "wifi", "active")
+    accepted = stage in ("wifi", "active")
+    waiting = {
+        "starting": "starting wireless receiver",
+        "bluetooth": "waiting for iPhone iAP connection",
+        "unknown": "current connection stage unavailable",
+    }
 
     checks = [
         ("core services", services["round-carplay-playport.service"] == "active" and services["round-carplay-backend.service"] == "active", f"playport={services['round-carplay-playport.service'] or 'unknown'} backend={services['round-carplay-backend.service'] or 'unknown'}"),
@@ -81,9 +99,9 @@ def main() -> int:
         ("native bridge", (Path.home() / '.local/share/round-carplay-pi/current/playport/linux/bt-bridge/bt-bridge').is_file(), "PlayPort native Bluetooth bridge installed"),
         ("head-unit advertisement", IAP_ACCESSORY in controller and CARPLAY_DISCOVERY in controller, "iAP + CarPlay UUIDs advertised" if IAP_ACCESSORY in controller and CARPLAY_DISCOVERY in controller else "required local UUIDs missing"),
         ("phone bond", flag(phone_info, "Paired") and flag(phone_info, "Bonded") and flag(phone_info, "Trusted"), f"paired={flag(phone_info, 'Paired')} bonded={flag(phone_info, 'Bonded')} trusted={flag(phone_info, 'Trusted')}"),
-        ("Wi-Fi", bool(active_ssid and address), f"ssid={active_ssid or 'none'} address={address or 'none'} configured={configured_ssid}"),
-        ("iAP transport", active or rfcomm_open, "RFCOMM opened" if active or rfcomm_open else "waiting for iPhone iAP connection"),
-        ("Wi-Fi handoff", active or "wireless bootstrap accepted by the iPhone" in journal, "iPhone accepted bootstrap" if active or "wireless bootstrap accepted by the iPhone" in journal else "not completed"),
+        ("Wi-Fi", wifi_ready, "wlan0 matches PlayPort" if wifi_ready else "check wlan0 SSID and IPv4 address against PlayPort"),
+        ("iAP transport", rfcomm_open, "RFCOMM opened" if rfcomm_open else waiting[stage]),
+        ("Wi-Fi handoff", accepted, "iPhone accepted bootstrap" if accepted else "not completed"),
         ("CarPlay", active, "session active now" if active else "no active session reported by host"),
         ("display service", services["round-carplay-browser-kiosk.service"] == "active", f"kiosk={services['round-carplay-browser-kiosk.service'] or 'unknown'}"),
     ]
